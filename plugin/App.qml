@@ -174,12 +174,12 @@ Item {
     readonly property var activePaper: inPaperTab ? paperTabs[activeTab] : null
     // One tab per reference. Its view is the reference's details ("info") or its PDF ("pdf").
     readonly property var tabIds: paperTabs.map(function(t){return t.id})
-    readonly property bool inPdfTab: inPaperTab && activePaper.view==="pdf"
+    readonly property bool inPdfTab: !!activePaper && activePaper.view==="pdf"
     // The reference whose PDF the reader keeps open, so a tab switched to
     // Info and back shows its PDF where it was without opening it again.
     property string readerKeepId: ""
-    onInPdfTabChanged: if(inPdfTab)readerKeepId=activePaper.id
-    onActivePaperChanged: if(inPdfTab)readerKeepId=activePaper.id
+    onInPdfTabChanged: if(activePaper && inPdfTab)readerKeepId=activePaper.id
+    onActivePaperChanged: if(activePaper && inPdfTab)readerKeepId=activePaper.id
     // The library tab's detail while a paper tab is showing.
     property var searchView: ({selected: null, detailTab: "overview"})
     property var paperCache: ({})
@@ -446,9 +446,18 @@ Item {
     function open(payloadJson) {
         var payload = {}
         try { payload = JSON.parse(payloadJson || "{}") } catch (e) {}
-        if(editorDialog.opened) { activeEditor().forceActiveFocus(); return }
+        var linked=(payload.action==="pdf" || payload.action==="ref") && payload.ref_id
+        if(editorDialog.opened && !linked) { activeEditor().forceActiveFocus(); return }
         if(payload.socket_path && payload.socket_path!==serviceSocket){saveTabs();resetOverview();overviewCache=({});socket.connected=false;serviceSocket=payload.socket_path;applyTabs();Qt.callLater(function(){socket.connected=true})}
-        if(payload.action==="pdf" && payload.ref_id) { opened=true; if(socket.connected)refresh(); openPdfTabById(payload.ref_id); return }
+        if(linked) {
+            opened=true
+            pendingLink=payload
+            if(!socket.connected)socket.connected=true
+            else if(!statusLoaded)refresh()
+            if(editorDialog.opened || composer)flash("Finish editing to open the linked paper.")
+            else if(paperTabs.length>=maxTabs && tabIds.indexOf(payload.ref_id)<0)flash("Close a tab to open the linked paper.")
+            return
+        }
         if(payload.ref_id || payload.query!==undefined || payload.action==="add") activateTab(-1)
         pendingOpenRefId=payload.ref_id||""
         if(pendingOpenRefId){authorFilter.text="";yearFilter.text="";typeFilter.text="";labelFilter.text="";attentionView=""}
@@ -590,8 +599,33 @@ Item {
         else getPdf()
     }
     function toggleTabView() { if(inPdfTab)showInfo(); else showPdf() }
-    function openPdfTabById(refId) {
-        rpc("get_reference",{id:refId,include_metadata:false},function(r){root.openPdfTab(r,false)})
+    // Wait for cold startup and protect any open draft. A newer link supersedes
+    // one still waiting for a slot or an RPC reply.
+    property var pendingLink: null
+    readonly property var readyLink: pendingLink && opened && tabsRestored && socket.connected
+        && !editorDialog.opened && !composer
+        && (paperTabs.length < maxTabs || tabIds.indexOf(pendingLink.ref_id) >= 0) ? pendingLink : null
+    Timer { id: linkDelay; interval: 80; onTriggered: root.followLink() }
+    onReadyLinkChanged: { linkDelay.stop(); if(readyLink)Qt.callLater(followLink) }
+    function followLink() {
+        var link=readyLink
+        if(!link)return
+        // Initial search and PDF rendering share the service's eight slots.
+        if(Object.keys(pending).length>=5){linkDelay.restart();return}
+        function show(r){
+            if(root.readyLink!==link)return
+            root.pendingLink=null
+            if(link.action==="ref"){root.openInTab(r,false);return}
+            root.openPdfTab(r,false,link.page)
+            if(link.page || link.highlight)Qt.callLater(function(){
+                if(readerPane && readerPane.docKey===r.id)readerPane.followLink(link.page,link.highlight)
+            })
+        }
+        var index=tabIds.indexOf(link.ref_id)
+        if(index>=0){show(paperTabs[index]);return}
+        rpc("get_reference",{id:link.ref_id,include_metadata:false},show,function(message){
+            if(root.pendingLink===link){root.pendingLink=null;root.error=message}
+        })
     }
     function closeTab(index) {
         if(index<0 || index>=paperTabs.length)return
@@ -2035,6 +2069,7 @@ Item {
         function openSettings(): void { root.openSettings() }
         function openTab(): void { root.openInTab(null, false) }
         function openPdf(refId: string): void { root.open(JSON.stringify({action: "pdf", ref_id: refId})) }
+        function openPdfAt(refId: string, page: int, highlight: string): void { root.open(JSON.stringify({action:"pdf",ref_id:refId,page:page,highlight:highlight})) }
         function activateTab(index: int): void { root.activateTab(index) }
         function toggleTabView(): void { root.toggleTabView() }
         function closeTab(index: int): void { root.closeTab(index) }
@@ -2048,7 +2083,7 @@ Item {
         function importZotero(): void { root.importZotero() }
         function setZoteroOption(key: string, value: string): void { root.setZoteroOption(key, value === "true" ? true : value === "false" ? false : value) }
         function loadOverview(): void { root.selectTab("ai") }
-        function state(): string { return JSON.stringify({opened:root.opened,window_focused:window.active,composer:root.composer?{kind:root.composer.note?"edit":root.composer.clip&&root.composer.clip.rect_pt?"clip":"note",page:root.composer.clip?root.composer.clip.page:null,saving:root.composerSaving,error:root.composerError}:null,note_target_id:root.noteTargetId,note_evidence:evidence?evidence.text:"",note_scope:noteScope?noteScope.currentIndex:0,editor_focused:!!root.activeEditor()&&root.activeEditor().activeFocus,expanded:root.expanded,query:query.text,project_id:root.projectId,project_name:root.projectName,project_select_index:root.projectSelectIndex(),assign_open:projectDialog.opened,delete_open:deleteDialog.opened,delete_preview:root.deletePreview?root.deletePreview.citekey:null,note_delete_open:noteDeleteDialog.opened,note_delete_preview:root.noteDeletePreview?root.noteDeletePreview.id:null,assign_enabled:root.selected!==null&&root.projects.length>0,detail_tab:root.detailTab,tabs:root.paperTabs.map(function(t){return t.citekey}),tab_views:root.paperTabs.map(function(t){return t.view||"info"}),active_tab:root.activeTab,pdf:root.inPdfTab?{status:readerPane.status,page:readerPane.currentPage,pages:readerPane.doc?readerPane.doc.page_count:0,zoom:readerPane.zoom,zoom_mode:readerPane.zoomMode,tool:readerPane.tool,rendered:Object.keys(readerPane.renders).length,clips:readerPane.clips.length,message:readerPane.message}:null,tabs_restored:root.tabsRestored,settings_open:settingsDialog.opened,sync:{open:syncDialog.opened,configured:!!root.syncStatus.configured,connected:!!root.syncStatus.connected,state:root.syncStatus.state||null,pending:root.syncStatus.pending||0,conflicts:root.syncStatus.conflicts||0,found:root.syncFound?root.syncFound.exists:null,working:root.syncWorking,error:root.syncError},pdf_colors:root.settings.pdf_colors,chat:root.activeChatId&&root.chats[root.activeChatId]?{id:root.activeChatId,agent:root.chats[root.activeChatId].chat.agent,status:root.chats[root.activeChatId].status,busy:root.chats[root.activeChatId].busy,events:root.chats[root.activeChatId].events.length,kinds:root.chats[root.activeChatId].events.map(function(e){return e.kind}),draft_chars:root.chatDraft.length,sending:root.chatSending,error:root.chatError,model:root.chats[root.activeChatId].chat.model||null,effort:root.chats[root.activeChatId].chat.effort||null,steps_shown:root.chatStepsShown,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null}:{id:null,agent:root.chatAgent,model:root.settings[root.chatAgent+"_model"]||null,effort:root.settings[root.chatAgent+"_effort"]||null,steps_shown:root.chatStepsShown,sending:root.chatSending,error:root.chatError,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null},ai_cli:root.settings.ai_cli,ai_desktop:root.settings.ai_desktop,attention_view:root.attentionView,overflow_open:overflowMenu.opened,project_menu_open:projectMenu.opened,overview_visible:root.detailTab==="ai"&&root.overviewState==="ready"&&!!root.selected&&root.overviewRefId===root.selected.id,overview_state:root.overviewState,overview_busy:root.overviewBusy,overview_ref_id:root.overviewRefId,overview_chars:root.overviewBody.length,browse_sort:root.browseSort,results:root.hits.map(function(h){return h.citekey}),result_index:results.currentIndex,selected:root.selected?root.selected.id:null,error:root.error,notice:root.notice,editor_open:editorDialog.opened,commands_open:commandDialog.opened,file_picker_open:bibFileDialog.visible,action_digits:root.actionDigits,metadata_open:metadataDialog.opened,import_preview_open:previewDialog.opened,library_empty:root.libraryEmpty,zotero:root.zotero?{found:!!root.zotero.found,running:!!root.zotero.running}:null,zotero_open:zoteroDialog.opened,zotero_importing:root.zoteroImporting,zotero_progress:root.zoteroProgress,zotero_result:root.zoteroResult,zotero_error:root.zoteroError,pdf_import:root.pdfImport?{name:root.pdfImport.name,busy:root.pdfImport.busy,choice:root.pdfImport.choice,candidates:root.pdfImport.result?root.pdfImport.result.candidates.length:0,error:root.pdfImport.error}:null,pdf_queue:root.pdfQueue.length,metadata_busy:root.metadataBusy,metadata_candidates:root.metadataLookup?root.metadataLookup.candidates.length:0,pdf_busy:root.pdfBusy,sync_busy:root.syncWorking,picker_kind:root.pickerKind,picker_path:filePath?filePath.text:"",picker_matches:bibFileDialog.item?bibFileDialog.item.matches.map(function(m){return m.name}):[],picker_index:fileList?fileList.currentIndex:-1,picker_focused:!!filePath&&filePath.activeFocus,picker_chosen:bibFileDialog.item?bibFileDialog.item.lastChosen:"",edit_kind:root.editKind,query_focused:query.activeFocus,response_ms:root.responseMs,paint_ms:root.lastPaintMs,open_ms:root.openMs,search_pending:root.searchPending,paint_pending:root.paintPending,open_pending:root.openPending}) }
+        function state(): string { return JSON.stringify({opened:root.opened,window_focused:window.active,composer:root.composer?{kind:root.composer.note?"edit":root.composer.clip&&root.composer.clip.rect_pt?"clip":"note",page:root.composer.clip?root.composer.clip.page:null,saving:root.composerSaving,error:root.composerError}:null,note_target_id:root.noteTargetId,note_evidence:evidence?evidence.text:"",note_scope:noteScope?noteScope.currentIndex:0,editor_focused:!!root.activeEditor()&&root.activeEditor().activeFocus,expanded:root.expanded,query:query.text,project_id:root.projectId,project_name:root.projectName,project_select_index:root.projectSelectIndex(),assign_open:projectDialog.opened,delete_open:deleteDialog.opened,delete_preview:root.deletePreview?root.deletePreview.citekey:null,note_delete_open:noteDeleteDialog.opened,note_delete_preview:root.noteDeletePreview?root.noteDeletePreview.id:null,assign_enabled:root.selected!==null&&root.projects.length>0,detail_tab:root.detailTab,tabs:root.paperTabs.map(function(t){return t.citekey}),tab_views:root.paperTabs.map(function(t){return t.view||"info"}),active_tab:root.activeTab,pdf:root.inPdfTab?{status:readerPane.status,page:readerPane.currentPage,highlight:readerPane.focusMark,pages:readerPane.doc?readerPane.doc.page_count:0,zoom:readerPane.zoom,zoom_mode:readerPane.zoomMode,tool:readerPane.tool,rendered:Object.keys(readerPane.renders).length,clips:readerPane.clips.length,message:readerPane.message}:null,tabs_restored:root.tabsRestored,settings_open:settingsDialog.opened,sync:{open:syncDialog.opened,configured:!!root.syncStatus.configured,connected:!!root.syncStatus.connected,state:root.syncStatus.state||null,pending:root.syncStatus.pending||0,conflicts:root.syncStatus.conflicts||0,found:root.syncFound?root.syncFound.exists:null,working:root.syncWorking,error:root.syncError},pdf_colors:root.settings.pdf_colors,chat:root.activeChatId&&root.chats[root.activeChatId]?{id:root.activeChatId,agent:root.chats[root.activeChatId].chat.agent,status:root.chats[root.activeChatId].status,busy:root.chats[root.activeChatId].busy,events:root.chats[root.activeChatId].events.length,kinds:root.chats[root.activeChatId].events.map(function(e){return e.kind}),draft_chars:root.chatDraft.length,sending:root.chatSending,error:root.chatError,model:root.chats[root.activeChatId].chat.model||null,effort:root.chats[root.activeChatId].chat.effort||null,steps_shown:root.chatStepsShown,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null}:{id:null,agent:root.chatAgent,model:root.settings[root.chatAgent+"_model"]||null,effort:root.settings[root.chatAgent+"_effort"]||null,steps_shown:root.chatStepsShown,sending:root.chatSending,error:root.chatError,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null},ai_cli:root.settings.ai_cli,ai_desktop:root.settings.ai_desktop,attention_view:root.attentionView,overflow_open:overflowMenu.opened,project_menu_open:projectMenu.opened,overview_visible:root.detailTab==="ai"&&root.overviewState==="ready"&&!!root.selected&&root.overviewRefId===root.selected.id,overview_state:root.overviewState,overview_busy:root.overviewBusy,overview_ref_id:root.overviewRefId,overview_chars:root.overviewBody.length,browse_sort:root.browseSort,results:root.hits.map(function(h){return h.citekey}),result_index:results.currentIndex,selected:root.selected?root.selected.id:null,error:root.error,notice:root.notice,editor_open:editorDialog.opened,commands_open:commandDialog.opened,file_picker_open:bibFileDialog.visible,action_digits:root.actionDigits,metadata_open:metadataDialog.opened,import_preview_open:previewDialog.opened,library_empty:root.libraryEmpty,zotero:root.zotero?{found:!!root.zotero.found,running:!!root.zotero.running}:null,zotero_open:zoteroDialog.opened,zotero_importing:root.zoteroImporting,zotero_progress:root.zoteroProgress,zotero_result:root.zoteroResult,zotero_error:root.zoteroError,pdf_import:root.pdfImport?{name:root.pdfImport.name,busy:root.pdfImport.busy,choice:root.pdfImport.choice,candidates:root.pdfImport.result?root.pdfImport.result.candidates.length:0,error:root.pdfImport.error}:null,pdf_queue:root.pdfQueue.length,metadata_busy:root.metadataBusy,metadata_candidates:root.metadataLookup?root.metadataLookup.candidates.length:0,pdf_busy:root.pdfBusy,sync_busy:root.syncWorking,picker_kind:root.pickerKind,picker_path:filePath?filePath.text:"",picker_matches:bibFileDialog.item?bibFileDialog.item.matches.map(function(m){return m.name}):[],picker_index:fileList?fileList.currentIndex:-1,picker_focused:!!filePath&&filePath.activeFocus,picker_chosen:bibFileDialog.item?bibFileDialog.item.lastChosen:"",edit_kind:root.editKind,query_focused:query.activeFocus,response_ms:root.responseMs,paint_ms:root.lastPaintMs,open_ms:root.openMs,search_pending:root.searchPending,paint_pending:root.paintPending,open_pending:root.openPending}) }
     }
     Timer { id: noticeTimer; interval: 2500; onTriggered: root.notice="" }
     // Changes from other computers refresh the list and open papers, gently.

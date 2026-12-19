@@ -169,6 +169,7 @@ def remove_files():
     shutil.rmtree(Path.home() / '.local/lib/omabib', ignore_errors=True)
     data = data_home()
     (data / 'applications/omabib.desktop').unlink(missing_ok=True)
+    (data / 'applications/io.github.atomashevic.omabib-url.desktop').unlink(missing_ok=True)
     icons = data / 'icons/hicolor'
     if icons.is_dir():
         for icon in icons.glob('*/apps/omabib.*'):

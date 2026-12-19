@@ -174,6 +174,18 @@ The colors are only colors. A highlight is kept in the library and is not writte
 
 Links inside the paper jump to their page, and web links open in your browser. **Open PDF in another app** in **⋯** hands the file to your system's PDF viewer.
 
+### Links to papers from Obsidian
+
+Right-click a PDF page or selected text and choose **Copy link**. Paste the Markdown link into a note to return to that page. Right-click a saved highlight instead to link directly to the marked passage. If you delete the highlight, the link still opens the page.
+
+**Copy as Obsidian quote** copies a quote callout with the passage, a link back to Omabib, the page citation and any highlight comment. Both commands use the clipboard. Omabib never needs access to your vault.
+
+The Linux installer registers a handler for `omabib://` links. If you already use a custom handler, you can switch to the installed one after upgrading with this command.
+
+```sh
+xdg-mime default io.github.atomashevic.omabib-url.desktop x-scheme-handler/omabib
+```
+
 ### Theme colors
 
 With **Theme colors** on (Settings → **PDF pages**, or **Ctrl+R**), reader tabs draw each page in the window's theme: the paper takes the theme's background and black ink its text color, so a dark theme reads as light text on a dark page. Colored ink keeps its hue, so links, highlighted terms and chart series stay recognizable. Photographs look like tinted negatives on a dark theme; switch back with **Ctrl+R** when a figure needs its real colors. Only the screen changes: the PDF, and the clips you save from it, keep the PDF's own colors.

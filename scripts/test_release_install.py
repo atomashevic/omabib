@@ -28,7 +28,7 @@ def main():
         commands = root / 'commands'
         commands.mkdir()
         # A closed PATH makes any accidental compilation fail, even on CI build hosts.
-        for name in ('bash', 'dirname', 'mkdir', 'install', 'mv', 'rm', 'cp', 'touch', 'grep', 'ln', 'uname', 'python3'):
+        for name in ('bash', 'cat', 'dirname', 'mkdir', 'install', 'mv', 'rm', 'cp', 'touch', 'grep', 'ln', 'uname', 'python3'):
             (commands / name).symlink_to(sys.executable if name == 'python3' else shutil.which(name))
         log = root / 'commands.log'
         for name in ('omarchy', 'omarchy-shell', 'systemctl'):
@@ -58,6 +58,9 @@ def main():
                 assert digest(source) == digest(app / 'lib' / source.name)
             entry = (home / '.local/share/applications/omabib.desktop').read_text()
             assert f'Exec={home}/.local/bin/omabib-desktop\n' in entry
+            handler = (home / '.local/share/applications/io.github.atomashevic.omabib-url.desktop').read_text()
+            assert f'Exec="{home}/.local/bin/omabib" open %u\n' in handler
+            assert 'MimeType=x-scheme-handler/omabib;' in handler
             assert (home / '.local/share/icons/hicolor/scalable/apps/omabib.svg').is_file()
         for source in (package / 'plugin').rglob('*'):
             if source.is_file():

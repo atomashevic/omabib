@@ -35,8 +35,13 @@ Item {
         try { payload = JSON.parse(payloadJson) } catch (e) {}
         var args = payload.action === "add" ? ["--add"]
             : payload.action === "pdf" && payload.ref_id ? ["--pdf", String(payload.ref_id)]
+            : payload.action === "ref" && payload.ref_id ? ["--ref", String(payload.ref_id)]
             : payload.query !== undefined ? ["--query", String(payload.query)]
             : ["--toggle"]
+        if (args[0] === "--pdf") {
+            if (payload.page) args.push("--page", String(payload.page))
+            if (payload.highlight) args.push("--highlight", String(payload.highlight))
+        }
         Quickshell.execDetached([desktop].concat(args))
         opened = false
         Qt.callLater(function () { if (root.shell) root.shell.hide(root.pluginId) })

@@ -1067,6 +1067,13 @@ Rectangle {
                 choose("markdown")
                 verify(app.calls.indexOf("copy:> Table headline\n>\n> [@okafor_sparse_2026, p. 1]") >= 0, app.calls)
 
+                rightClick(100, 137)
+                choose("link")
+                verify(app.calls.indexOf("copy:[okafor_sparse_2026 p. 1](omabib://pdf/r2?page=1)") >= 0, app.calls)
+                rightClick(100, 137)
+                choose("obsidian")
+                verify(app.calls.indexOf("copy:> [!quote] [p. 1 · Open in Omabib](omabib://pdf/r2?page=1)\n> Table headline\n>\n> [@okafor_sparse_2026, p. 1]") >= 0, app.calls)
+
                 // A swatch highlights the selection in that color, which the highlighter then takes.
                 rightClick(100, 137)
                 choose("highlight:green")
@@ -1101,6 +1108,9 @@ Rectangle {
                 rightClick(100, 137)
                 verify(findShown("menuItem:delete") !== null)
                 verify(findShown("menuItem:comment") !== null)
+                choose("link")
+                verify(app.calls.indexOf("copy:[okafor_sparse_2026 p. 1](omabib://pdf/r2?page=1&hl=" + table.id + ")") >= 0, app.calls)
+                rightClick(100, 137)
                 choose("color:purple")
                 tryVerify(function () { return reader.highlights[0].color === "purple" })
                 compare(reader.highlights[1].color, "green")
@@ -1161,6 +1171,13 @@ Rectangle {
                 keyClick(Qt.Key_N); keyClick(Qt.Key_O); keyClick(Qt.Key_T); keyClick(Qt.Key_E)
                 keyClick(Qt.Key_Return)
                 tryVerify(function () { return reader.highlights[0].comment === "note" })
+                mouseClick(mouse1, 400, 300)
+                tryVerify(function () { return !reader.highlightMenuOpen })
+                rightClick(100, 137)
+                choose("obsidian")
+                verify(app.calls.indexOf("copy:> [!quote] [p. 1 · Open in Omabib](omabib://pdf/r2?page=1&hl=" + table.id + ")\n> Table headline\n>\n> **Comment:** note\n>\n> [@okafor_sparse_2026, p. 1]") >= 0, app.calls)
+                mouseClick(mouse1, 91, 137)
+                tryVerify(function () { return reader.highlightMenuOpen })
                 mouseClick(findShown("highlightDelete"))
                 tryVerify(function () { return reader.highlights.length === 0 && !reader.highlightMenuOpen })
 

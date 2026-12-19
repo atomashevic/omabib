@@ -362,6 +362,17 @@ if [[ -x "$bin_dir/omabib-desktop" ]]; then
       [[ $line == Exec=* ]] && line="Exec=$bin_dir/omabib-desktop"
       printf '%s\n' "$line"
     done < "$entry" > "$data_dir/applications/omabib.desktop"
+    # Keep URL activation separate from the launcher and personal PDF openers.
+    cat > "$data_dir/applications/io.github.atomashevic.omabib-url.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Omabib Links
+Exec="$bin_dir/omabib" open %u
+Icon=omabib
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/omabib;
+EOF
     # Launchers that cache icons and entries see the new ones without a new login.
     if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -f -t "$data_dir/icons/hicolor" || true; fi
     if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$data_dir/applications" || true; fi

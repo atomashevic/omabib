@@ -105,8 +105,8 @@ enum Command {
     Lookup { reference: String },
     /// Show library counts and version.
     Status,
-    /// Show, focus or hide the Omabib window.
-    Open,
+    /// Follow an omabib:// link, or toggle the window without a link.
+    Open { url: Option<String> },
     /// Create a consistent SQLite backup at a new path.
     Backup { path: PathBuf },
     /// Restore a backup to a NEW database path; never overwrite a running library.
@@ -157,7 +157,13 @@ enum PdfCommand {
     },
     /// Open a reference's PDF in an Omabib reader tab (downloading it first
     /// if needed).
-    Open { reference: String },
+    Open {
+        reference: String,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+        page: Option<i32>,
+        #[arg(long)]
+        highlight: Option<uuid::Uuid>,
+    },
 }
 /// How this computer shows Omabib.
 enum Window {
@@ -199,6 +205,95 @@ fn window() -> Result<Window> {
 /// it is started detached rather than waited for.
 fn desktop(bin: &std::path::Path, args: &[&str]) -> Result<()> {
     omabib::transport::spawn_detached(bin, args, "desktop.log")
+}
+
+fn link_payload(raw: &str) -> Result<Value> {
+    let url = reqwest::Url::parse(raw)?;
+    anyhow::ensure!(
+        url.scheme() == "omabib"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none(),
+        "Expected an omabib:// link"
+    );
+    let path =
+        percent_encoding::percent_decode_str(url.path().trim_start_matches('/')).decode_utf8()?;
+    match url.host_str() {
+        Some("add") if path.is_empty() => Ok(json!({"action":"add"})),
+        Some("query") if !path.is_empty() && !path.contains('\0') => Ok(json!({"query":path})),
+        Some(action @ ("pdf" | "ref")) => {
+            let id = uuid::Uuid::parse_str(path.trim_end_matches('/'))
+                .context("Invalid reference ID")?;
+            let mut payload = json!({"action":action,"ref_id":id.to_string()});
+            if action == "pdf" {
+                let mut hash = url.clone();
+                hash.set_query(url.fragment());
+                for (key, value) in url.query_pairs().chain(hash.query_pairs()) {
+                    match key.as_ref() {
+                        "page" => {
+                            let page: i32 = value.parse().context("Invalid page number")?;
+                            anyhow::ensure!(
+                                page > 0 && payload["page"].is_null(),
+                                "Expected one positive page number"
+                            );
+                            payload["page"] = json!(page);
+                        }
+                        "hl" => {
+                            anyhow::ensure!(
+                                payload["highlight"].is_null(),
+                                "Expected one highlight"
+                            );
+                            payload["highlight"] =
+                                json!(uuid::Uuid::parse_str(&value)?.to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(payload)
+        }
+        _ => anyhow::bail!("Unknown Omabib link"),
+    }
+}
+
+fn open_link(payload: Value) -> Result<()> {
+    match window()? {
+        Window::Desktop(bin) => {
+            if let Some(query) = payload["query"].as_str() {
+                return desktop(&bin, &[&format!("--query={query}")]);
+            }
+            if payload["action"] == "add" {
+                return desktop(&bin, &["--add"]);
+            }
+            let id = payload["ref_id"].as_str().context("Missing reference ID")?;
+            let mut args = vec![
+                if payload["action"] == "pdf" {
+                    "--pdf"
+                } else {
+                    "--ref"
+                },
+                id,
+            ];
+            let page = payload["page"].to_string();
+            if !payload["page"].is_null() {
+                args.extend(["--page", &page]);
+            }
+            if let Some(hl) = payload["highlight"].as_str() {
+                args.extend(["--highlight", hl]);
+            }
+            desktop(&bin, &args)
+        }
+        Window::Omarchy => {
+            shell(&[
+                "shell",
+                "summon",
+                "io.github.atomashevic.omabib",
+                &payload.to_string(),
+            ])?;
+            focus_omabib();
+            Ok(())
+        }
+    }
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<Vec<u8>> {
@@ -591,30 +686,22 @@ fn run() -> Result<()> {
                 "get_pdf",
                 &json!({"ref_id":reference,"download":!no_download}),
             )?,
-            PdfCommand::Open { reference } => {
+            PdfCommand::Open { reference, page, highlight } => {
                 let r = omabib::transport::request(
                     "get_reference",
                     &json!({"id":reference,"include_metadata":false}),
                 )?;
                 omabib::transport::request("get_pdf", &json!({"ref_id":r["id"]}))?;
                 let id = r["id"].as_str().context("Reference without id")?;
-                match window()? {
-                    Window::Desktop(bin) => desktop(&bin, &["--pdf", id])?,
-                    Window::Omarchy => {
-                        shell(&[
-                            "shell", "summon", "io.github.atomashevic.omabib",
-                            &json!({"action": "pdf", "ref_id": id}).to_string(),
-                        ])?;
-                        focus_omabib();
-                    }
-                }
-                return Ok(());
+                return open_link(json!({"action":"pdf","ref_id":id,"page":page,
+                    "highlight":highlight.map(|h|h.to_string())}));
             }
         },
         Command::Status => omabib::transport::request("status", &json!({}))?,
         // Super+B: show and focus the window, focus it if it is in the
         // background, or hide it when it already has focus.
-        Command::Open => {
+        Command::Open { url: Some(url) } => return open_link(link_payload(&url)?),
+        Command::Open { url: None } => {
             match window()? {
                 Window::Desktop(bin) => desktop(&bin, &["--toggle"])?,
                 Window::Omarchy => match omabib_window() {

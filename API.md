@@ -37,6 +37,8 @@ Blank-query browsing uses `citekey` order by default for API compatibility. `sor
 
 `omabib add ID...` (CLI) calls `add_reference` once per identifier; `omabib add --pdf FILE` calls it with `pdf_path`; `omabib add --dry-run` calls `preview_entry` instead, and `omabib add --pdf FILE --dry-run` calls `identify_pdf`. `omabib zotero` calls `zotero_import` (`--dir`, `--link-pdfs`, `--no-groups`, `--no-notes`, `--no-projects`), and `omabib zotero --dry-run` calls `zotero_detect`. With no arguments it opens the desktop popup's add box, which does the same lookups interactively.
 
+Use `omabib open 'omabib://pdf/<uuid>?page=4&hl=<highlight-uuid>'` to follow a PDF link. Both parameters are optional. Pages start at 1. A saved highlight takes precedence over the page when available. The CLI also accepts `omabib pdf open REF --page 4 --highlight UUID`, where REF can be a citekey. Other supported links are `omabib://ref/<uuid>`, `omabib://query/<percent-encoded-text>` and `omabib://add`.
+
 `omabib open` shows or hides the window. On Omarchy, when `omarchy` is on `PATH`, the installer appends one block to `~/.config/hypr/bindings.lua` if the `-- omabib-keybind` marker is absent:
 
 ```lua

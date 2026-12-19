@@ -45,6 +45,9 @@ static Request parseRequest(const QStringList &arguments) {
         {"add", "Open the add box."},
         {"query", "Search for TEXT.", "TEXT"},
         {"pdf", "Open a reference's PDF in a reader tab.", "REF_ID"},
+        {"page", "Go to this PDF page (one-based).", "N"},
+        {"highlight", "Focus a saved PDF highlight.", "ID"},
+        {"ref", "Open a reference in its own tab.", "REF_ID"},
         {"background", "Start without showing the window."},
         {"quit", "Stop the running copy."},
     });
@@ -72,6 +75,16 @@ static Request parseRequest(const QStringList &arguments) {
         if (parser.isSet("add")) payload["action"] = "add";
         if (parser.isSet("query")) payload["query"] = parser.value("query");
         if (parser.isSet("pdf")) payload = {{"action", "pdf"}, {"ref_id", parser.value("pdf")}};
+        if (parser.isSet("ref")) payload = {{"action", "ref"}, {"ref_id", parser.value("ref")}};
+        if (parser.isSet("page") || parser.isSet("highlight")) {
+            if (payload["action"] != "pdf") parser.showHelp(2);
+            if (parser.isSet("page")) {
+                const int page = parser.value("page").toInt();
+                if (page < 1) parser.showHelp(2);
+                payload["page"] = page;
+            }
+            if (parser.isSet("highlight")) payload["highlight"] = parser.value("highlight");
+        }
         request.message = {{"cmd", parser.isSet("toggle") ? "toggle" : "open"},
                            {"payload", QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))},
                            {"activation_token", qEnvironmentVariable("XDG_ACTIVATION_TOKEN")}};

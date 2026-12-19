@@ -125,3 +125,25 @@ function host(url) {
   var m = /^https?:\/\/(?:www\.)?([^\/?#:]+)/i.exec(String(url || ""))
   return m ? m[1] : ""
 }
+
+// Keep the page even on a highlight link, so deleting a mark leaves a useful link.
+function pdfLink(id, page, highlight) {
+  return "omabib://pdf/" + encodeURIComponent(id) + "?page=" + page
+    + (highlight ? "&hl=" + encodeURIComponent(highlight) : "")
+}
+
+function passageLink(id, citekey, page, mark) {
+  var label = String(citekey || "PDF").replace(/([\\[\]])/g, "\\$1")
+  return "[" + label + " p. " + page + "](" + pdfLink(id, page, mark && mark.id) + ")"
+}
+
+function obsidianQuote(id, citekey, page, text, mark) {
+  function quoteLines(s) {
+    return String(s).split(/\r\n?|\n/).map(function (line) { return line ? "> " + line : ">" }).join("\n")
+  }
+  var url = pdfLink(id, page, mark && mark.id)
+  var out = "> [!quote] [p. " + page + " · Open in Omabib](" + url + ")\n" + quoteLines(text)
+  if (mark && mark.comment) out += "\n>\n" + quoteLines("**Comment:** " + mark.comment)
+  if (citekey) out += "\n>\n> [@" + citekey + ", p. " + page + "]"
+  return out
+}

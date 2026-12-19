@@ -117,6 +117,26 @@ fn window_commands_go_to_the_standalone_app() {
     let add = s.omabib(&["add"]).env("OMABIB_DESKTOP_BIN", &app).output().unwrap();
     assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
     launched("--add");
+    let rid = "43333333-1111-4111-a111-111111111111";
+    let hl = "11111111-2222-4444-a444-111111111111";
+    let link = |url: &str| {
+        s.omabib(&["open", url]).env("OMABIB_DESKTOP_BIN", &app).output().unwrap().status.success()
+    };
+    assert!(link(&format!("omabib://pdf/{rid}?page=42&hl={hl}")));
+    launched(&format!("--pdf {rid} --page 42 --highlight {hl}"));
+    assert!(link(&format!("omabib://pdf/{rid}#page=3")));
+    launched(&format!("--pdf {rid} --page 3"));
+    assert!(link(&format!("omabib://pdf/{rid}")));
+    launched(&format!("--pdf {rid}"));
+    assert!(link(&format!("omabib://ref/{rid}")));
+    launched(&format!("--ref {rid}"));
+    assert!(link("omabib://query/attention%20and%20memory"));
+    launched("--query=attention and memory");
+    for invalid in ["?page=0", "?page=-2", "?hl=bad", "?page=2&page=3", "?page=9999999999"] {
+        assert!(!link(&format!("omabib://pdf/{rid}{invalid}")));
+    }
+    assert!(!link("omabib://pdf/--quit"));
+    assert!(!link("https://example.com"));
     // Opening the window needs no library service.
     assert!(s.service_pid().is_none());
 }

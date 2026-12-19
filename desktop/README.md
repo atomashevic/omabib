@@ -24,6 +24,8 @@ omabib-desktop --toggle            # show and focus, or hide when focused (Omarc
 omabib-desktop --add               # the add box
 omabib-desktop --query "polarization"
 omabib-desktop --pdf REF_ID        # a PDF reader tab
+omabib-desktop --pdf REF_ID --page 4 --highlight HIGHLIGHT_ID
+omabib-desktop --ref REF_ID        # paper details
 omabib-desktop ipc state           # any IpcHandler function in App.qml
 omabib-desktop screenshot out.png
 omabib-desktop --quit

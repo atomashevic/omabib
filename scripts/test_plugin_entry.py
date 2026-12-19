@@ -104,7 +104,7 @@ ShellRoot {
    if(entry.busy) return
    if(test.phase===0) {
     if(!entry.ready || entry.opened) { test.fail("pending open was not handed off"); return }
-    entry.toggle(JSON.stringify({action:"pdf", ref_id:"ref1"}))
+    entry.toggle(JSON.stringify({action:"pdf", ref_id:"ref1", page:7, highlight:"h1"}))
     entry.open(JSON.stringify({action:"add"}))
     entry.open(JSON.stringify({query:"polarization"}))
     if(entry.opened) { test.fail("opened in the shell"); return }
@@ -138,7 +138,7 @@ ShellRoot {
         log = result.stdout + result.stderr
         print(log)
         assert result.returncode == 0 and 'PASS: handoff' in log and 'APP LOADED' not in log
-        assert calls.read_text().splitlines() == ['--toggle', '--pdf ref1', '--add', '--query polarization']
+        assert calls.read_text().splitlines() == ['--toggle', '--pdf ref1 --page 7 --highlight h1', '--add', '--query polarization']
 
 
 if __name__ == '__main__':

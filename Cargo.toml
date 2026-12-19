@@ -12,6 +12,7 @@ clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.38", features = ["bundled", "backup", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+percent-encoding = "2"
 symspell = "0.5"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }

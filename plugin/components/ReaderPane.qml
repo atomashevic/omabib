@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import "Wheel.js" as Wheel
+import "Format.js" as Format
 
 // A PDF reader tab. The service renders pages with MuPDF; this pane lays them
 // out, selects and searches text, highlights it (the highlighter tool, or a
@@ -57,6 +58,7 @@ FocusScope {
     property bool sideHighlights: false
     // A highlight just jumped to, outlined for a moment.
     property string focusMark: ""
+    property var destination: null
     property var renders: ({})     // page -> {path, width, height, scale, links}
     property var words: ({})       // page -> [[text, x0, y0, x1, y1, block, line]]
     property var selection: null   // {page, from, to} word indices
@@ -84,7 +86,7 @@ FocusScope {
         })
     }
 
-    onDocKeyChanged: open()
+    onDocKeyChanged: { destination = null; focusMark = ""; open() }
     // Another section asked for (the chat, a note) takes the side pane back.
     Connections {
         target: root.app
@@ -129,9 +131,12 @@ FocusScope {
             if (root.docKey !== key) return
             root.doc = r
             root.status = "ready"
-            root.loadHighlights()
             root.renderZoom = root.zoom
-            Qt.callLater(function () { if (root.docKey === key) { root.goToPage(page); root.updateCurrentPage() } })
+            Qt.callLater(function () {
+                if (root.doc !== r) return
+                root.goToPage(root.destination && root.destination.page || page)
+                root.loadHighlights()
+            })
         }, function (error) {
             if (root.docKey !== key) return
             root.status = "error"
@@ -400,12 +405,26 @@ FocusScope {
             color: row.color || "yellow", comment: row.comment || "", created_at: row.created_at
         }
     }
+    function followLink(page, highlight) {
+        destination = { page: page, highlight: highlight }
+        focusMark = ""
+        if (!doc) return
+        if (page) goToPage(page)
+        if (highlight) loadHighlights()
+        else destination = null
+    }
     function loadHighlights() {
         if (!doc || !doc.ref_id || !doc.attachment_id) return
-        var epoch = highlightEpoch, key = doc.doc_id
+        var epoch = ++highlightEpoch, key = doc.doc_id
         app.rpc("pdf_highlights", { ref_id: doc.ref_id, attachment_id: doc.attachment_id }, function (r) {
             if (epoch !== root.highlightEpoch || !root.doc || root.doc.doc_id !== key) return
             root.highlights = r.highlights || []
+            var target = root.destination
+            root.destination = null
+            if (!target || !target.highlight) return
+            var mark = root.highlights.find(function (h) { return h.id === target.highlight })
+            if (mark && mark.rects && mark.rects.length && root.doc.pages[mark.page - 1]) root.goToHighlight(mark)
+            else root.app.flash("Highlight unavailable in this PDF.")
         })
     }
     // The selection as a highlight in `color` (the highlighter's by default).
@@ -483,6 +502,8 @@ FocusScope {
             contextMenu.items = [
                 { key: "copy", label: "Copy", icon: "copy", shortcut: "Ctrl+C" },
                 { key: "markdown", label: "Copy as Markdown", icon: "quote" },
+                { key: "link", label: "Copy link", icon: "link" },
+                { key: "obsidian", label: "Copy as Obsidian quote", icon: "quote" },
                 { separator: true },
                 { key: "highlight", label: "Highlight", icon: "highlighter", shortcut: "m" },
                 { swatches: swatches(highlightColor, "highlight:") },
@@ -496,6 +517,7 @@ FocusScope {
         } else {
             contextMenu.target = { page: page }
             contextMenu.items = [
+                { key: "link", label: "Copy link", icon: "link" },
                 { key: "pageNote", label: "Note on this page", icon: "notePlus", shortcut: "a" },
                 { key: "clip", label: "Clip a region", icon: "crop", shortcut: "r" },
                 { key: "tool", label: tool === "highlight" ? "Stop highlighting" : "Highlight text", icon: "highlighter", shortcut: "m" }
@@ -510,6 +532,8 @@ FocusScope {
         contextMenu.items = [
             { key: "copy", label: "Copy", icon: "copy" },
             { key: "markdown", label: "Copy as Markdown", icon: "quote" },
+            { key: "link", label: "Copy link", icon: "link" },
+            { key: "obsidian", label: "Copy as Obsidian quote", icon: "quote" },
             { separator: true },
             { swatches: swatches(mark.color, "color:") },
             { key: "comment", label: mark.comment ? "Edit comment" : "Add a comment", icon: "pencil" },
@@ -530,6 +554,8 @@ FocusScope {
         var t = contextMenu.target || {}
         if (key === "copy") copyPassage(t.text, t.page, false)
         else if (key === "markdown") copyPassage(t.text, t.page, true)
+        else if (key === "link") app.copy(Format.passageLink(docKey, tab.citekey, t.page, t.mark))
+        else if (key === "obsidian") app.copy(Format.obsidianQuote(docKey, tab.citekey, t.page, t.text, t.mark))
         else if (key === "highlight") highlightSelection(highlightColor)
         else if (key.indexOf("highlight:") === 0) highlightSelection(key.slice(10))
         else if (key.indexOf("color:") === 0) recolor(t.mark, key.slice(6))
