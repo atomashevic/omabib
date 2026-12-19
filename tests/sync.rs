@@ -5,6 +5,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+fn blob_path(key: &str, pdf: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "pdfs/{key}-{:x}.pdf",
+        Sha256::digest(std::fs::read(pdf).unwrap())
+    )
+}
+
 fn one_page_pdf(path: &Path, text: &str) {
     let content = format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET\n").into_bytes();
     let objects: Vec<Vec<u8>> = vec![
@@ -175,7 +183,7 @@ fn two_computers_share_a_library_through_a_folder() {
         "library.json",
         "devices",
         "snapshots",
-        "pdfs/okafor_sparse_2026.pdf",
+        &blob_path("okafor_sparse_2026", &pdf),
         "clips",
     ] {
         assert!(
@@ -515,7 +523,12 @@ fn two_computers_share_a_library_through_rclone() {
     let status = a.call("sync_start", json!({"mode":"new"}));
     assert_eq!(status["where"], "shared → Omabib");
     assert!(remote_dir.join("Omabib/library.json").is_file());
-    assert!(remote_dir.join("Omabib/pdfs/rclone_paper.pdf").is_file());
+    assert!(
+        remote_dir
+            .join("Omabib")
+            .join(blob_path("rclone_paper", &pdf))
+            .is_file()
+    );
     let b = {
         let d = tempfile::tempdir().unwrap();
         let lib = Library::open_with_vocabulary(d.path().join("library.db"), false).unwrap();
@@ -618,7 +631,8 @@ fn a_change_whose_columns_disagree_with_its_entry_follows_the_entry() {
         ..Default::default()
     };
     let hlc = "9999999999999.00000.olddevice";
-    ch.fields.insert("title".into(), json!("Title from a column"));
+    ch.fields
+        .insert("title".into(), json!("Title from a column"));
     ch.fields.insert("year".into(), json!("1999"));
     ch.fields.insert(
         "fields".into(),
@@ -663,14 +677,21 @@ fn entry_text_survives_sync_unchanged() {
         "@article{k,title={{DNA} sequencing of {E. coli}},author={Doe, J. and {World Health Organization}},year={2020},journal={J \\& Sons},pages={1--10},doi={10.1000/ABC},url={https://example.org/a_b%20c}}",
     );
     let before = export(&a, &id);
-    assert!(before.contains("{{DNA} sequencing of {E. coli}}"), "{before}");
+    assert!(
+        before.contains("{{DNA} sequencing of {E. coli}}"),
+        "{before}"
+    );
     a.call("sync_start", json!({"mode":"new"}));
     let b = Computer::new(shared.path());
     b.call("sync_start", json!({"mode":"join"}));
     settle(&[&a, &b]);
     assert_eq!(export(&b, &id), before);
     let rb = b.call("get_reference", json!({"id": &id}));
-    edit(&b, &id, &rb["bibtex"].as_str().unwrap().replace("2020", "2021"));
+    edit(
+        &b,
+        &id,
+        &rb["bibtex"].as_str().unwrap().replace("2020", "2021"),
+    );
     settle(&[&a, &b]);
     assert_eq!(export(&a, &id), before.replace("2020", "2021"));
     assert_same(&a, &b);
@@ -684,13 +705,19 @@ fn idle_syncs_leave_the_manifest_alone() {
     a.call("sync_start", json!({"mode":"new"}));
     let device: String = read_connection(&a.lib.path)
         .unwrap()
-        .query_row("SELECT value FROM sync_state WHERE key='device'", [], |r| r.get(0))
+        .query_row("SELECT value FROM sync_state WHERE key='device'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let manifest = shared.path().join(format!("Omabib/devices/{device}.json"));
     let first = std::fs::read(&manifest).unwrap();
     a.sync();
     a.sync();
-    assert_eq!(std::fs::read(&manifest).unwrap(), first, "idle syncs rewrote it");
+    assert_eq!(
+        std::fs::read(&manifest).unwrap(),
+        first,
+        "idle syncs rewrote it"
+    );
 
     a.import("@article{two,title={Two}}");
     a.sync();
@@ -707,4 +734,250 @@ fn idle_syncs_leave_the_manifest_alone() {
         .unwrap();
     a.sync();
     assert_ne!(std::fs::read(&manifest).unwrap(), edited);
+}
+
+#[test]
+fn setup_requires_confirmed_empty_storage() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let root = shared.path().join("Omabib");
+    assert_eq!(a.call("sync_inspect", json!({}))["exists"], false);
+    for entry in [
+        "library.json",
+        "devices/orphan.json",
+        "snapshots/orphan.jsonl.gz",
+    ] {
+        let path = root.join(entry);
+        if entry == "library.json" {
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"old").unwrap();
+        }
+        assert!(a.lib.call("sync_inspect", &json!({})).is_err());
+        assert!(a.lib.call("sync_start", &json!({"mode":"new"})).is_err());
+        assert_eq!(a.call("sync_status", json!({}))["configured"], false);
+        assert_eq!(
+            a.count("SELECT count(*) FROM sync_state WHERE key='device'"),
+            0
+        );
+        if path.is_dir() {
+            std::fs::remove_dir(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    a.call("sync_start", json!({"mode":"new"}));
+    let marker = std::fs::read(root.join("library.json")).unwrap();
+    let b = Computer::new(shared.path());
+    assert!(b.lib.call("sync_start", &json!({"mode":"new"})).is_err());
+    assert_eq!(std::fs::read(root.join("library.json")).unwrap(), marker);
+}
+
+#[test]
+fn missing_and_changed_pdfs_do_not_block_edits_or_publish_wrong_bytes() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{retry,title={Retry}}");
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "original");
+    let blob = shared.path().join("Omabib").join(blob_path("retry", &pdf));
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    std::fs::remove_file(&pdf).unwrap();
+    let status = a.call("sync_start", json!({"mode":"new"}));
+    assert_eq!(status["pending"], 1);
+    assert!(status["message"].as_str().unwrap().contains("missing"));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    one_page_pdf(&pdf, "modified");
+    a.note(&rid, "still sent");
+    assert_eq!(a.sync()["deferred"], 1);
+    assert!(!blob.exists());
+    b.sync();
+    assert_eq!(b.count("SELECT count(*) FROM notes"), 1);
+    one_page_pdf(&pdf, "original");
+    assert_eq!(a.sync()["deferred"], 0);
+    assert_eq!(std::fs::read(blob).unwrap(), std::fs::read(pdf).unwrap());
+}
+
+#[test]
+fn stale_citekey_pdf_is_preserved_and_corrupt_download_is_discarded() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let root = shared.path().join("Omabib");
+    std::fs::create_dir_all(root.join("pdfs")).unwrap();
+    let stale = root.join("pdfs/reused.pdf");
+    one_page_pdf(&stale, "old");
+    let old = std::fs::read(&stale).unwrap();
+    let rid = a.import("@article{reused,title={Reused}}");
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "new");
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    a.call("sync_start", json!({"mode":"new"}));
+    let blob = root.join(blob_path("reused", &pdf));
+    assert_eq!(std::fs::read(stale).unwrap(), old);
+    assert_eq!(std::fs::read(&blob).unwrap(), std::fs::read(&pdf).unwrap());
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    std::fs::write(&blob, old).unwrap();
+    let args = json!({"ref_id":rid,"download":false});
+    assert!(b.lib.call("get_pdf", &args).is_err());
+    assert_eq!(
+        std::fs::read_dir(b._dir.path().join("pdfs"))
+            .unwrap()
+            .count(),
+        0
+    );
+    std::fs::copy(&pdf, blob).unwrap();
+    let got = b.call("get_pdf", args);
+    assert_eq!(
+        std::fs::read(got["path"].as_str().unwrap()).unwrap(),
+        std::fs::read(pdf).unwrap()
+    );
+}
+
+#[test]
+fn interrupted_first_upload_can_resume_after_the_paper_is_deleted() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{gone,title={Gone}}");
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "delete me");
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    let root = shared.path().join("Omabib");
+    let blocked = root.join("pdfs");
+    std::fs::write(&blocked, b"blocked").unwrap();
+    assert!(a.lib.call("sync_start", &json!({"mode":"new"})).is_err());
+    assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 1);
+    assert!(root.join("library.json").is_file());
+    std::fs::remove_file(blocked).unwrap();
+    a.delete_ref(&rid);
+    a.import("@article{later,title={Later}}");
+    a.sync();
+    assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 0);
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    assert_same(&a, &b);
+}
+
+#[test]
+fn foreign_device_is_ignored_but_legacy_manifests_still_work() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    a.call("sync_start", json!({"mode":"new"}));
+    let root = shared.path().join("Omabib");
+    let dir = root.join("devices");
+    let manifest = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut local: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let marker: Value =
+        serde_json::from_slice(&std::fs::read(root.join("library.json")).unwrap()).unwrap();
+    assert_eq!(local["library_id"], marker["library_id"]);
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    a.import("@article{legacy,title={Legacy}}");
+    a.sync();
+    local = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    local.as_object_mut().unwrap().remove("library_id");
+    std::fs::write(manifest, local.to_string()).unwrap();
+    std::fs::write(
+        dir.join("foreign.json"),
+        br#"{"library_id":"another","seq":1}"#,
+    )
+    .unwrap();
+    b.sync();
+    assert_same(&a, &b);
+}
+
+#[test]
+fn shared_blob_survives_deletion_of_the_queued_link() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "shared");
+    for key in ["first", "second"] {
+        let rid = a.import(&format!("@article{{{key},title={{{key}}}}}"));
+        a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    }
+    std::fs::remove_file(&pdf).unwrap();
+    a.call("sync_start", json!({"mode":"new"}));
+    let c = read_connection(&a.lib.path).unwrap();
+    let (rid, blob): (String, String) = c
+        .query_row(
+            "SELECT a.ref_id,u.path FROM attachments a JOIN sync_uploads u ON u.key=a.id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    a.delete_ref(&rid);
+    one_page_pdf(&pdf, "shared");
+    a.sync();
+    assert_eq!(
+        std::fs::read(shared.path().join("Omabib").join(blob)).unwrap(),
+        std::fs::read(pdf).unwrap()
+    );
+    assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 0);
+}
+
+#[test]
+fn deleting_an_unsent_clip_does_not_block_either_computer() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{clip,title={Clip}}");
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "clip");
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    let clip = a.call("add_visual_note",
+        json!({"ref_id":rid,"project_id":null,"body":"Temporary","provenance":"human","source_pdf":pdf,"page":1,
+            "rect_pt":{"x":72,"y":80,"width":200,"height":40}}));
+    let blocked = shared.path().join("Omabib/clips");
+    std::fs::write(&blocked, b"blocked").unwrap();
+    assert!(a.lib.call("sync_now", &json!({})).is_err());
+    std::fs::remove_file(blocked).unwrap();
+    a.call(
+        "delete_note",
+        json!({"id":clip["id"],"expected_revision":clip["revision"],
+        "confirm_ref_id":rid,"idempotency_key":"delete-clip"}),
+    );
+    a.note(&rid, "Keep this note");
+    a.sync();
+    b.sync();
+    assert_same(&a, &b);
+    assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 0);
+    assert_eq!(b.count("SELECT count(*) FROM notes"), 1);
+}
+
+#[test]
+fn queued_legacy_name_is_upgraded_before_upload() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{legacy,title={Legacy}}");
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "new");
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    std::fs::remove_file(&pdf).unwrap();
+    a.call("sync_start", json!({"mode":"new"}));
+    let c = read_connection(&a.lib.path).unwrap();
+    c.execute_batch(
+        "UPDATE sync_uploads SET path='pdfs/legacy.pdf';
+      UPDATE sync_base SET data=json_set(data,'$.blob','pdfs/legacy.pdf') WHERE kind='attachment';",
+    )
+    .unwrap();
+    let root = shared.path().join("Omabib");
+    std::fs::create_dir_all(root.join("pdfs")).unwrap();
+    one_page_pdf(&root.join("pdfs/legacy.pdf"), "old");
+    one_page_pdf(&pdf, "new");
+    a.sync();
+    assert_eq!(
+        std::fs::read(root.join(blob_path("legacy", &pdf))).unwrap(),
+        std::fs::read(pdf).unwrap()
+    );
+    assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 0);
 }

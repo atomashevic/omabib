@@ -135,15 +135,18 @@ fn blob_names(c: &Connection) -> Result<HashMap<String, String>> {
     Ok(names)
 }
 
-/// A readable storage name for a PDF: the citekey, or the citekey and the start
-/// of its hash when another file already has that name.
+/// A deleted paper or a concurrent upload can leave the same citekey in storage.
 fn blob_name(
     c: &Connection,
     ref_id: &str,
     sha: &str,
     used: &HashMap<String, String>,
 ) -> Result<String> {
-    if let Some((name, _)) = used.iter().find(|(_, s)| s.as_str() == sha) {
+    let suffix = format!("-{sha}.pdf");
+    if let Some((name, _)) = used
+        .iter()
+        .find(|(name, s)| s.as_str() == sha && name.ends_with(&suffix))
+    {
         return Ok(name.clone());
     }
     let citekey: String = c
@@ -162,13 +165,10 @@ fn blob_name(
             }
         })
         .collect();
-    let plain = format!("pdfs/{safe}.pdf");
-    // Dropbox, OneDrive and macOS folders don't tell names apart by case.
-    let lower = plain.to_lowercase();
-    Ok(match used.iter().find(|(name, _)| name.to_lowercase() == lower) {
-        Some((_, other)) if other != sha => format!("pdfs/{safe}-{}.pdf", &sha[..sha.len().min(8)]),
-        _ => plain,
-    })
+    // Leave room for the hash and the folder store's temporary suffix.
+    let mut safe = safe;
+    safe.truncate(safe.floor_char_boundary(128));
+    Ok(format!("pdfs/{safe}{suffix}"))
 }
 
 fn queue_upload(c: &Connection, path: &str, kind: &str, key: &str) -> Result<()> {
@@ -181,6 +181,27 @@ fn queue_upload(c: &Connection, path: &str, kind: &str, key: &str) -> Result<()>
 
 /// Turns the outbox into changes, updating the base as if they were synced.
 pub fn flush(c: &Connection, me: &str, clock: &mut Hlc) -> Result<Vec<Change>> {
+    // Upgrade unsent citekey-only names. The next batch corrects any older
+    // immutable batch still waiting in the queue. Leave published links alone.
+    let legacy = c
+        .prepare(
+            "SELECT u.key FROM sync_uploads u JOIN sync_base b ON b.kind=u.kind AND b.key=u.key
+         WHERE u.kind='attachment' AND b.deleted IS NULL AND u.path=json_extract(b.data,'$.blob')
+         AND u.path NOT LIKE '%-' || json_extract(b.data,'$.sha256') || '.pdf'",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for key in legacy {
+        c.execute("UPDATE sync_base SET data=json_remove(data,'$.blob') WHERE kind='attachment' AND key=?", [&key])?;
+        c.execute(
+            "DELETE FROM sync_uploads WHERE kind='attachment' AND key=?",
+            [&key],
+        )?;
+        c.execute(
+            "INSERT INTO sync_outbox(kind,key,at) VALUES('attachment',?,?)",
+            params![key, records::now()],
+        )?;
+    }
     let mut stmt = c.prepare("SELECT id,kind,key,at FROM sync_outbox ORDER BY id")?;
     let rows = stmt
         .query_map([], |r| {
@@ -267,8 +288,9 @@ pub fn flush(c: &Connection, me: &str, clock: &mut Hlc) -> Result<Vec<Change>> {
                         .or_else(|| b.data.get("file_type"))
                         .and_then(Value::as_str)
                         .is_some_and(|t| t.eq_ignore_ascii_case("pdf"));
-                    if let Some(sha) = sha.filter(|_| pdf)
-                        && (changed.contains_key("sha256") || !b.data.contains_key("blob"))
+                    if let Some(sha) = sha.filter(|s| {
+                        pdf && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                    }) && (changed.contains_key("sha256") || !b.data.contains_key("blob"))
                     {
                         let ref_id = changed
                             .get("ref_id")
@@ -1109,7 +1131,7 @@ mod tests {
         .unwrap();
         let mut used = HashMap::new();
         let first = blob_name(&c, "a", "1111aaaa", &used).unwrap();
-        assert_eq!(first, "pdfs/Smith2020.pdf");
+        assert_eq!(first, "pdfs/Smith2020-1111aaaa.pdf");
         used.insert(first, "1111aaaa".to_string());
         assert_eq!(
             blob_name(&c, "b", "2222bbbb", &used).unwrap(),
@@ -1118,7 +1140,7 @@ mod tests {
         // The same file keeps the name it already has.
         assert_eq!(
             blob_name(&c, "b", "1111aaaa", &used).unwrap(),
-            "pdfs/Smith2020.pdf"
+            "pdfs/Smith2020-1111aaaa.pdf"
         );
     }
 }

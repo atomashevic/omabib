@@ -384,7 +384,7 @@ impl Library {
             "sync_start" => self.sync.begin(self, a),
             "sync_now" => {
                 let s = self.sync.run(self)?;
-                Ok(json!({"already_running":s.already_running,"sent":s.sent,"received":s.received,"from":s.from,"refs":s.refs,"notes":s.notes,"conflicts":s.conflicts}))
+                Ok(json!({"already_running":s.already_running,"sent":s.sent,"deferred":s.deferred,"received":s.received,"from":s.from,"refs":s.refs,"notes":s.notes,"conflicts":s.conflicts}))
             }
             "sync_conflicts" => self.sync.conflicts(self),
             "sync_resolve" => self.sync.resolve(self, a),

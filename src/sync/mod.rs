@@ -162,6 +162,7 @@ struct Status {
     /// "off", "idle", "syncing", "offline", "auth", "full", "busy", "error".
     state: String,
     message: String,
+    deferred: usize,
     progress: Option<Value>,
     devices: Vec<Value>,
     // Wall-clock times: the monotonic clock stops while the computer sleeps,
@@ -229,6 +230,7 @@ struct Fetched {
 pub struct Summary {
     pub already_running: bool,
     pub sent: usize,
+    pub deferred: usize,
     pub received: usize,
     pub from: Vec<String>,
     pub refs: Vec<String>,
@@ -303,8 +305,10 @@ impl Sync {
         {
             return Ok(false);
         }
+        // Missing local PDFs stay queued for the next poll, without forcing
+        // an immediate sync on every timer tick.
         let waiting: i64 = c.query_row(
-            "SELECT (SELECT count(*) FROM sync_batches)+(SELECT count(*) FROM sync_uploads)+(SELECT count(*) FROM ann_batches)",
+            "SELECT (SELECT count(*) FROM sync_batches)+(SELECT count(*) FROM ann_batches)",
             [],
             |r| r.get(0),
         )?;
@@ -315,8 +319,8 @@ impl Sync {
                 |r| r.get::<_, Option<String>>(0),
             )?
             .and_then(|at| clock::iso_ms(&at));
-        let settled =
-            newest.is_some_and(|ms| clock::now_ms().saturating_sub(ms) >= DEBOUNCE.as_millis() as u64);
+        let settled = newest
+            .is_some_and(|ms| clock::now_ms().saturating_sub(ms) >= DEBOUNCE.as_millis() as u64);
         let editing = newest.is_some() && !settled;
         // None when there was no attempt yet, or the clock was set back.
         let since = status.last_attempt.and_then(|t| t.elapsed().ok());
@@ -366,8 +370,18 @@ impl Sync {
                 if let Ok(c) = crate::db::read_connection(&lib.path) {
                     let _ = set(&c, "last_success", &records::now());
                 }
-                self.status.lock().unwrap().retry_after = None;
-                let message = if summary.received > 0 {
+                {
+                    let mut status = self.status.lock().unwrap();
+                    status.retry_after = None;
+                    status.deferred = summary.deferred;
+                }
+                let message = if summary.deferred > 0 {
+                    format!(
+                        "{} PDF{} pending. The original files are missing or have changed.",
+                        summary.deferred,
+                        if summary.deferred == 1 { "" } else { "s" }
+                    )
+                } else if summary.received > 0 {
                     format!(
                         "Synced {} change{} from {}",
                         summary.received,
@@ -414,7 +428,21 @@ impl Sync {
         };
         let store = open_store(&provider)?;
         // Other computers' new batches, read before taking the write lock.
-        let fetched = self.fetch(lib, store.as_ref(), &me)?;
+        let mut fetched = self.fetch(lib, store.as_ref(), &me)?;
+        // A clip deleted while its upload was pending may never have existed
+        // remotely. Keep its tombstone without fetching the obsolete bytes.
+        let removed: std::collections::HashSet<_> = fetched
+            .main
+            .iter()
+            .flat_map(|(_, _, changes)| changes)
+            .filter(|ch| ch.kind == "image" && ch.deleted.is_some())
+            .map(|ch| ch.key.clone())
+            .collect();
+        for (_, _, changes) in &mut fetched.main {
+            changes.retain(|ch| {
+                ch.kind != "image" || ch.deleted.is_some() || !removed.contains(&ch.key)
+            });
+        }
         let clips = fetch_clips(
             lib,
             store.as_ref(),
@@ -513,11 +541,12 @@ impl Sync {
                     .to_string(),
             );
         }
-        self.upload(lib, store.as_ref(), &me)?;
+        let deferred = self.upload(lib, store.as_ref(), &me)?;
         self.status.lock().unwrap().devices = fetched.devices;
         self.maybe_snapshot(lib, store.as_ref(), &me)?;
         Ok(Summary {
             already_running: false,
+            deferred,
             sent,
             received,
             from,
@@ -536,6 +565,7 @@ impl Sync {
         let mut main = Vec::new();
         let mut ann = Vec::new();
         let mut devices = Vec::new();
+        let library = get(&c, "library")?;
         for entry in store.list("devices")? {
             let Some(device) = entry.name.strip_suffix(".json") else {
                 continue;
@@ -543,6 +573,12 @@ impl Sync {
             let manifest: Value =
                 serde_json::from_slice(&store.read(&format::device_path(device))?)
                     .unwrap_or_default();
+            // Older versions did not include a library ID.
+            if let Some(id) = manifest["library_id"].as_str()
+                && Some(id) != library.as_deref()
+            {
+                continue;
+            }
             let name = manifest["name"]
                 .as_str()
                 .unwrap_or("another computer")
@@ -576,14 +612,33 @@ impl Sync {
         })
     }
 
-    /// Sends files, then batches, then this computer's manifest, so a batch
-    /// never names a file that isn't there yet.
-    fn upload(&self, lib: &Library, store: &dyn Store, me: &str) -> Result<()> {
+    /// Send available files before batches. Missing PDFs can follow later.
+    /// The return value counts uploads still waiting for a local copy.
+    fn upload(&self, lib: &Library, store: &dyn Store, me: &str) -> Result<usize> {
+        let mut deferred = std::collections::HashSet::new();
         let c = crate::db::read_connection(&lib.path)?;
-        let uploads: Vec<(String, String, String)> = c
-            .prepare("SELECT path,kind,key FROM sync_uploads ORDER BY path")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let uploads: Vec<(String, String)> = c
+            .prepare("SELECT path,kind FROM sync_uploads ORDER BY path")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        // Multiple attachments can share a single queued blob. Its original
+        // link may have disappeared while another copy is still available.
+        let mut sources = HashMap::<String, Vec<(String, String)>>::new();
+        if !uploads.is_empty() {
+            let mut stmt = c.prepare(
+                "SELECT u.path,a.path,json_extract(b.data,'$.sha256')
+                 FROM sync_base b JOIN attachments a ON a.id=b.key
+                 JOIN sync_uploads u ON u.path=json_extract(b.data,'$.blob')
+                 WHERE b.kind='attachment' AND b.deleted IS NULL AND u.kind='attachment'",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                sources
+                    .entry(row.get(0)?)
+                    .or_default()
+                    .push((row.get(1)?, row.get(2)?));
+            }
+        }
         let mut present: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         // Bound staging disk use and report progress after each successful batch.
         for (batch_index, batch) in uploads.chunks(8).enumerate() {
@@ -592,7 +647,7 @@ impl Sync {
                 .tempdir()?;
             let mut paths = Vec::new();
             self.progress("Uploading files", batch_index * 8, uploads.len());
-            for (path, kind, key) in batch {
+            for (path, kind) in batch {
                 ensure!(
                     Path::new(path)
                         .components()
@@ -609,34 +664,26 @@ impl Sync {
                     std::fs::create_dir_all(target.parent().unwrap())?;
                     match kind.as_str() {
                         "attachment" => {
-                            let local: Option<String> = c
-                                .query_row("SELECT path FROM attachments WHERE id=?", [key], |r| {
-                                    r.get(0)
-                                })
-                                .optional()?;
-                            if let Some(local) = local.filter(|p| std::path::Path::new(p).is_file())
-                            {
-                                if std::fs::hard_link(&local, &target).is_err() {
-                                    std::fs::copy(&local, &target)?;
-                                }
+                            let Some(copies) = sources.get(path) else {
+                                continue;
+                            };
+                            if stage_pdf(copies, &target)? {
                                 paths.push(path.clone());
                             } else {
-                                bail!("PDF waiting for upload is missing on this computer: {path}");
+                                deferred.insert(path);
                             }
                         }
                         "image" => {
                             let data: Option<Vec<u8>> = c
                                 .query_row(
-                                    "SELECT data FROM note_images WHERE note_id=?",
-                                    [key],
+                                    "SELECT data FROM note_images WHERE sha256=? LIMIT 1",
+                                    [name.trim_end_matches(".png")],
                                     |r| r.get(0),
                                 )
                                 .optional()?;
                             if let Some(data) = data {
                                 std::fs::write(&target, data)?;
                                 paths.push(path.clone());
-                            } else {
-                                bail!("Clip waiting for upload is missing: {path}");
                             }
                         }
                         _ => bail!("Unknown upload kind: {kind}"),
@@ -645,7 +692,10 @@ impl Sync {
             }
             // Keep the entire queue on failure. A retry skips completed remote files.
             store.upload_batch(staging.path(), &paths)?;
-            for (path, _, _) in batch {
+            for (path, _) in batch {
+                if deferred.contains(path) {
+                    continue;
+                }
                 lib.writer
                     .lock()
                     .unwrap()
@@ -684,14 +734,14 @@ impl Sync {
         // Rewritten when it says something new, or hourly so other computers
         // see this one is still syncing; not on every idle poll.
         // ann_seq is extra. An older client reads seq and ignores it.
-        let mut manifest = json!({"device":me,"name":hostname(),"seq":sent,"ann_seq":ann_sent,
+        let mut manifest = json!({"device":me,"library_id":get(&c,"library")?,"name":hostname(),"seq":sent,"ann_seq":ann_sent,
             "hlc":get(&c, "hlc")?,"app":format!("omabib {}", env!("CARGO_PKG_VERSION"))});
         let content = manifest.to_string();
         let recent = get(&c, "manifest_written")?
             .and_then(|t| clock::iso_ms(&t))
             .is_some_and(|ms| clock::now_ms().saturating_sub(ms) < HEARTBEAT.as_millis() as u64);
         if recent && get(&c, "manifest")?.as_deref() == Some(content.as_str()) {
-            return Ok(());
+            return Ok(deferred.len());
         }
         let now = records::now();
         manifest["updated"] = json!(now);
@@ -699,7 +749,7 @@ impl Sync {
         let w = lib.writer.lock().unwrap();
         set(&w, "manifest", &content)?;
         set(&w, "manifest_written", &now)?;
-        Ok(())
+        Ok(deferred.len())
     }
 
     fn maybe_snapshot(&self, lib: &Library, store: &dyn Store, me: &str) -> Result<()> {
@@ -708,11 +758,12 @@ impl Sync {
         let old = get(&c, "last_snapshot")?
             .and_then(|t| clock::iso_ms(&t))
             .is_none_or(|ms| clock::now_ms().saturating_sub(ms) > 7 * 86_400_000);
-        if applied < 1000 && !(old && applied > 0) {
+        if get_i64(&c, "initial_snapshot")? == 0 && applied < 1000 && !(old && applied > 0) {
             return Ok(());
         }
         write_snapshot(lib, store, me)?;
         let w = lib.writer.lock().unwrap();
+        set(&w, "initial_snapshot", "0")?;
         set(&w, "applied_since_snapshot", "0")?;
         set(&w, "last_snapshot", &records::now())?;
         Ok(())
@@ -739,6 +790,7 @@ impl Sync {
             "where": place,
             "state": if provider.is_none() || !joined { "off" } else { s.state.as_str() },
             "message": s.message,
+            "deferred": s.deferred,
             "progress": s.progress,
             "last_success": get(&c, "last_success")?,
             "pending": count("SELECT (SELECT count(*) FROM sync_outbox)+(SELECT count(*) FROM sync_batches)+(SELECT count(*) FROM sync_uploads)+(SELECT count(*) FROM ann_outbox)+(SELECT count(*) FROM ann_batches)"),
@@ -822,7 +874,7 @@ impl Sync {
             "notes": c.query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0))?,
             "pdfs": c.query_row("SELECT count(*) FROM attachments WHERE file_type='pdf'", [], |r| r.get::<_, i64>(0))?,
         });
-        let Ok(library) = store.read("library.json") else {
+        let Some(library) = library_marker(store.as_ref())? else {
             return Ok(json!({"exists": false, "local": local, "where": store.describe()}));
         };
         let library: Value = serde_json::from_slice(&library)?;
@@ -867,13 +919,13 @@ impl Sync {
             )
         };
         let store = open_store(&provider)?;
-        let exists = store.read("library.json").is_ok();
         let _guard = self.cycle.lock().unwrap();
+        let marker = library_marker(store.as_ref())?;
         let me = uuid::Uuid::new_v4().to_string();
         match mode {
             "new" => {
                 ensure!(
-                    !exists,
+                    marker.is_none(),
                     "This storage already has an Omabib library; join it instead"
                 );
                 {
@@ -885,25 +937,24 @@ impl Sync {
                     apply::adopt_all(&tx, &me, &mut clock)?;
                     annotations::adopt_all(&tx, &me, &mut clock)?;
                     set(&tx, "hlc", &clock.to_string())?;
-                    set(&tx, "library", &uuid::Uuid::new_v4().to_string())?;
+                    let id = uuid::Uuid::new_v4().to_string();
+                    set(&tx, "library", &id)?;
+                    set(&tx, "initial_snapshot", "1")?;
                     set(&tx, "record", "1")?;
+                    // A failed marker write must leave background sync disabled.
+                    let library = json!({"format":format::FORMAT,"library_id":id,
+                        "created":records::now(),"created_by":hostname()});
+                    store.write("library.json", library.to_string().as_bytes())?;
                     tx.commit()?;
                 }
-                self.set_status("syncing", "Uploading your library");
-                self.upload(lib, store.as_ref(), &me)?;
-                write_snapshot(lib, store.as_ref(), &me)?;
-                let c = crate::db::read_connection(&lib.path)?;
-                let library = json!({"format":format::FORMAT,"library_id":get(&c, "library")?,
-                    "created":records::now(),"created_by":hostname()});
-                store.write("library.json", library.to_string().as_bytes())?;
             }
             "join" | "merge" | "replace" => {
-                ensure!(exists, "There is no Omabib library in this storage yet");
+                let bytes = marker.context("There is no Omabib library in this storage yet")?;
                 ensure!(
                     mode != "join" || local_refs == 0,
                     "This computer already has references; choose Merge or Replace"
                 );
-                let library: Value = serde_json::from_slice(&store.read("library.json")?)?;
+                let library: Value = serde_json::from_slice(&bytes)?;
                 let name = latest_snapshot(store.as_ref())?
                     .context("The shared library has no snapshot yet")?;
                 self.set_status("syncing", "Downloading the library");
@@ -1140,6 +1191,37 @@ fn backup(lib: &Library, why: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Stage a private copy so later edits cannot change the bytes rclone reads.
+fn stage_pdf(copies: &[(String, String)], target: &Path) -> Result<bool> {
+    for (local, expected) in copies {
+        if local.starts_with(records::CLOUD_PATH) || !Path::new(local).is_file() {
+            continue;
+        }
+        match std::fs::copy(local, target) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        if crate::attachments::inspect(target).is_ok_and(|hash| hash == *expected) {
+            return Ok(true);
+        }
+        // rclone copies the whole staging tree, including any rejected file.
+        std::fs::remove_file(target)?;
+    }
+    Ok(false)
+}
+
+fn library_marker(store: &dyn Store) -> Result<Option<Vec<u8>>> {
+    let marker = store.read_optional("library.json")?;
+    if marker.is_none() {
+        ensure!(
+            store.list("devices")?.is_empty() && store.list("snapshots")?.is_empty(),
+            "This storage contains sync data but library.json is missing. Wait for storage to sync or restore the file."
+        );
+    }
+    Ok(marker)
+}
+
 fn latest_snapshot(store: &dyn Store) -> Result<Option<String>> {
     Ok(store
         .list("snapshots")?
@@ -1213,7 +1295,7 @@ fn fetch_clips<'a>(
     let c = crate::db::read_connection(&lib.path)?;
     let mut clips = HashMap::new();
     for ch in changes {
-        if ch.kind != "image" {
+        if ch.kind != "image" || ch.deleted.is_some() {
             continue;
         }
         let Some(sha) = ch.fields.get("sha256").and_then(Value::as_str) else {
@@ -1274,11 +1356,11 @@ pub fn fetch_attachment(lib: &Library, attachment_id: &str) -> Result<Option<Pat
     let temporary = crate::attachments::temp(lib)?;
     let result = (|| {
         store.download(&blob, &temporary)?;
-        let (path, hash) = crate::attachments::finish(lib, &temporary, &citekey)?;
         ensure!(
-            hash == sha,
+            crate::attachments::inspect(&temporary)? == sha,
             "The PDF in the sync storage doesn't match its record"
         );
+        let (path, _) = crate::attachments::finish(lib, &temporary, &citekey)?;
         Ok(path)
     })();
     if temporary.exists() {
@@ -1316,11 +1398,20 @@ mod upload_tests {
         let rid = reference["items"][0]["id"].as_str().unwrap();
         for i in 0..9 {
             let local = dir.path().join(format!("{i}.pdf"));
-            std::fs::write(&local, format!("pdf {i}")).unwrap();
+            std::fs::write(&local, format!("%PDF-1.4\n{i}")).unwrap();
             let c = lib.writer.lock().unwrap();
             c.execute(
                 "INSERT INTO attachments(id,ref_id,path,file_type) VALUES(?,?,?,'pdf')",
                 params![format!("a{i}"), rid, local.to_string_lossy()],
+            )
+            .unwrap();
+            let sha = crate::attachments::inspect(&local).unwrap();
+            c.execute(
+                "INSERT INTO sync_base(kind,key,data,clocks) VALUES('attachment',?,?,'{}')",
+                params![
+                    format!("a{i}"),
+                    json!({"blob":format!("pdfs/{i}.pdf"),"sha256":sha}).to_string()
+                ],
             )
             .unwrap();
             c.execute(
@@ -1354,7 +1445,7 @@ mod upload_tests {
         for i in 0..9 {
             assert_eq!(
                 good.read(&format!("pdfs/{i}.pdf")).unwrap(),
-                format!("pdf {i}").as_bytes()
+                format!("%PDF-1.4\n{i}").as_bytes()
             );
         }
     }
@@ -1399,7 +1490,11 @@ mod upload_tests {
         assert!(due(Wake::Hard));
         edit("-60 seconds");
         assert!(due(Wake::Timer), "the edits settled");
-        lib.writer.lock().unwrap().execute("DELETE FROM sync_outbox", []).unwrap();
+        lib.writer
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM sync_outbox", [])
+            .unwrap();
 
         // The storage's backoff and a lost sign-in hold back all but Hard.
         sync.status.lock().unwrap().retry_after = Some(SystemTime::now() + Duration::from_secs(60));

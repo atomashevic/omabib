@@ -22,6 +22,7 @@ fn main() {
         &fake,
         format!(
             "#!/bin/sh\n\
+             if [ -f \"$0.busy\" ]; then echo '429 rate limit' >&2; exit 5; fi\n\
              for a in \"$@\"; do\n  \
                if [ \"$a\" = --no-update-dir-modtime ]; then echo 'Fatal error: unknown flag: --no-update-dir-modtime' >&2; exit 1; fi\n\
              done\n\
@@ -64,7 +65,22 @@ fn main() {
         "sync_connect",
         json!({"provider":"rclone","remote":"shared"}),
     );
+    // A transient rclone error must never look like an empty remote.
+    let busy = fake.with_extension("busy");
+    std::fs::write(&busy, b"").unwrap();
+    for method in ["sync_inspect", "sync_start"] {
+        let err = lib.call(method, &json!({"mode":"new"})).unwrap_err();
+        assert!(err.to_string().contains("429"), "{err:#}");
+    }
+    assert_eq!(call("sync_status", json!({}))["configured"], false);
+    std::fs::remove_file(busy).unwrap();
     call("sync_start", json!({"mode":"new"}));
     assert!(cloud.join("Omabib/library.json").is_file());
-    assert!(cloud.join("Omabib/pdfs/old_rclone.pdf").is_file());
+    use sha2::{Digest, Sha256};
+    let sha = Sha256::digest(std::fs::read(pdf).unwrap());
+    assert!(
+        cloud
+            .join(format!("Omabib/pdfs/old_rclone-{sha:x}.pdf"))
+            .is_file()
+    );
 }

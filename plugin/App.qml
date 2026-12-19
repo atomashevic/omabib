@@ -1074,7 +1074,7 @@ Item {
         if(s.state==="busy")return label+" is busy, will retry"
         if(s.state==="error")return "Sync issue: "+(s.message||"unknown")
         if(s.conflicts>0)return s.conflicts+(s.conflicts===1?" sync change":" sync changes")+" to review"
-        if(s.pending>0)return "Changes waiting to sync"
+        if(s.pending>0)return s.deferred&&s.message?s.message:"Changes waiting to sync"
         return s.last_success?"Synced "+root.relativeTime(s.last_success):"Synced"
     }
     function updateProjectName() {
@@ -1382,6 +1382,7 @@ Item {
         var id=rpc("sync_now",{},function(r){
             root.syncWorking=false
             if(r.already_running){root.flash("Sync is already in progress");return}
+            if(r.deferred){root.flash(r.deferred+(r.deferred===1?" PDF":" PDFs")+" pending. The original files are missing or have changed.");return}
             root.flash(r.received?"Synced "+r.received+(r.received===1?" change":" changes")+" from "+r.from.join(", "):"Synced")
         },function(m){root.syncWorking=false;root.flash(m)})
         if(id<0)syncWorking=false

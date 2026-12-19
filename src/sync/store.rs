@@ -37,7 +37,12 @@ impl std::error::Error for StoreError {}
 pub trait Store: Send + Sync {
     /// Files directly inside `dir`; an absent folder is empty.
     fn list(&self, dir: &str) -> Result<Vec<Entry>>;
-    fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// Only a confirmed missing file returns None.
+    fn read_optional(&self, path: &str) -> Result<Option<Vec<u8>>>;
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_optional(path)?
+            .with_context(|| format!("{path} is not in {} yet", self.describe()))
+    }
     /// Writes the whole file at once; readers never see part of it.
     fn write(&self, path: &str, data: &[u8]) -> Result<()>;
     fn upload(&self, local: &Path, path: &str) -> Result<()>;
@@ -97,8 +102,10 @@ fn ignored(name: &str) -> bool {
 impl Store for FolderStore {
     fn list(&self, dir: &str) -> Result<Vec<Entry>> {
         let path = self.at(dir)?;
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            return Ok(vec![]);
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
         };
         let mut out = Vec::new();
         for e in entries {
@@ -116,9 +123,12 @@ impl Store for FolderStore {
         Ok(out)
     }
 
-    fn read(&self, path: &str) -> Result<Vec<u8>> {
-        std::fs::read(self.at(path)?)
-            .with_context(|| format!("Could not read {path} from the sync folder"))
+    fn read_optional(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        match std::fs::read(self.at(path)?) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("Could not read {path} from the sync folder")),
+        }
     }
 
     fn write(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -492,9 +502,8 @@ impl Store for RcloneStore {
         Ok(entries)
     }
 
-    fn read(&self, path: &str) -> Result<Vec<u8>> {
-        self.run(&["cat", &self.remote(path)], None, SHORT)?
-            .with_context(|| format!("{path} is not in {} yet", self.label))
+    fn read_optional(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.run(&["cat", &self.remote(path)], None, SHORT)
     }
 
     fn write(&self, path: &str, data: &[u8]) -> Result<()> {
