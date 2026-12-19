@@ -805,10 +805,26 @@ Item {
         settingsProcess.command=["omabib-settings"].concat(args)
         settingsProcess.running=true
     }
+    property var vaults: []
+    property bool vaultBusy: false
+    property string vaultError: ""
+    property int vaultRevision: 0
+    function loadVaults(change) {
+        if(vaultBusy)return
+        vaultBusy=true
+        vaultError=""
+        function failed(message){root.vaultBusy=false;root.vaultError=message}
+        if(rpc(change ? "vault_configure" : "vault_config",change||{},function(r){
+            root.vaultBusy=false
+            root.vaults=r.vaults
+            if(change)root.vaultRevision++
+        },failed)<0)failed("Service unavailable")
+    }
     function openSettings() {
         closeMenus()
         commandDialog.close()
         settingsDialog.open()
+        loadVaults()
         runSettings([])
     }
     function togglePdfColors() { setSetting("pdf_colors", pdfThemed ? "original" : "theme") }
@@ -2117,7 +2133,7 @@ Item {
         connected: true
         onConnectedChanged: {
             if(connected){root.error="";root.connectionEpoch++;Qt.callLater(root.flushMath);Qt.callLater(root.subscribeChats);if(root.opened)root.refresh()}
-            else {for(var id in root.mathRequests)root.mathQueue=root.mathQueue.concat(root.mathRequests[id]);root.mathRequests=({});root.pending=({});root.rpcErrors=({});root.noteSaving=false;root.metadataBusy=false;root.pdfBusy=false;root.chatSubscribed=false;root.chatSending=false;root.error="Library service disconnected. Reconnecting…"}
+            else {root.vaultBusy=false;for(var id in root.mathRequests)root.mathQueue=root.mathQueue.concat(root.mathRequests[id]);root.mathRequests=({});root.pending=({});root.rpcErrors=({});root.noteSaving=false;root.metadataBusy=false;root.pdfBusy=false;root.chatSubscribed=false;root.chatSending=false;root.error="Library service disconnected. Reconnecting…"}
         }
         parser: SplitParser {
             onRead: data => {

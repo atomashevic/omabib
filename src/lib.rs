@@ -14,4 +14,5 @@ pub mod recognize;
 pub mod search;
 pub mod transport;
 pub mod visual;
+mod vault;
 pub mod zotero;

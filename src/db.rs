@@ -12,6 +12,7 @@ use symspell::{SymSpell, SymSpellBuilder, UnicodeStringStrategy};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub struct Library {
+    vault: Mutex<crate::vault::Index>,
     pub path: PathBuf,
     pub(crate) writer: Mutex<Connection>,
     readers: Mutex<Vec<Connection>>,
@@ -291,6 +292,7 @@ impl Library {
         let chats = crate::chat::Chats::new(&path);
         let sync = crate::sync::Sync::new(&path, chats.clone());
         let lib = Self {
+            vault: Mutex::default(),
             path,
             writer: Mutex::new(c),
             readers: Mutex::new(Vec::new()),
@@ -353,6 +355,9 @@ impl Library {
     }
     pub fn call(&self, method: &str, a: &Value) -> Result<Value> {
         match method {
+            "vault_config" | "vault_configure" | "vault_backlinks" => {
+                self.vault.lock().unwrap().call(method, a, &self.path)
+            }
             "lookup_metadata" => crate::metadata::lookup(self, a),
             "supplement_metadata" => crate::metadata::supplement(self, a),
             "open_target" => crate::metadata::open_target(self, a),

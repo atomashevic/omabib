@@ -24,6 +24,15 @@ Rectangle {
         property var projects: Fixture.projects
         property var hits: Fixture.hits
         property var selected: Fixture.ref
+        property bool opened: true
+        property var vaults: [{name: "Lab", path: "/Lab", enabled: false}]
+        property bool vaultBusy: false
+        property string vaultError: ""
+        property int vaultRevision: 0
+        function loadVaults(change) {
+            vaults = [Object.assign({}, vaults[0], change)]
+            vaultRevision++
+        }
         property string detailTab: "overview"
         property string attentionView: ""
         property string browseSort: "added_desc"
@@ -93,7 +102,13 @@ Rectangle {
             rpcLog = rpcLog.concat([{method: method, params: params}])
             var page = function (i) { return {x0: 0, y0: 0, w: 612, h: 792} }
             var answer = null
-            if (method === "pdf_open") answer = {doc_id: "d1", path: "/lib/paper.pdf", ref_id: params.ref_id, attachment_id: "a1", page_count: 3, pages: [page(0), page(1), page(2)], title: "", outline: [{title: "Introduction", level: 0, page: 1}, {title: "Results", level: 0, page: 3}, {title: "Table 2", level: 1, page: 3}]}
+            if (method === "vault_backlinks") {
+                answer = {configured: vaults[0].enabled, items: vaults[0].enabled ? [
+                    {title:"Review", path:"Review.md", vault:"Lab", kind:"note", strength:"strong", matches:["Link","@key"], obsidian_url:"obsidian://open?vault=lab&file=Review.md"},
+                    {title:"Ideas", path:"Ideas.canvas", vault:"Lab", kind:"canvas", strength:"weak", matches:["DOI"], obsidian_url:"obsidian://open?vault=lab&file=Ideas.canvas"}
+                ] : []}
+            }
+            else if (method === "pdf_open") answer = {doc_id: "d1", path: "/lib/paper.pdf", ref_id: params.ref_id, attachment_id: "a1", page_count: 3, pages: [page(0), page(1), page(2)], title: "", outline: [{title: "Introduction", level: 0, page: 1}, {title: "Results", level: 0, page: 3}, {title: "Table 2", level: 1, page: 3}]}
             else if (method === "pdf_render") answer = {path: String(Qt.resolvedUrl("page.png")).replace(/^file:\/\//, ""), width: 306, height: 396, scale: params.scale, links: params.page === 1 ? [{rect: [72, 300, 300, 330], page: 3, uri: null}] : []}
             else if (method === "pdf_text") answer = {page: params.page, words: [["Sparse", 72, 66, 148, 99, 0, 0], ["attention", 154, 66, 246, 99, 0, 0], ["Table", 72, 129, 110, 145, 1, 0], ["headline", 176, 129, 221, 145, 1, 0]]}
             else if (method === "pdf_search") answer = {query: params.query, hits: [{page: 2, rects: [[176, 129, 221, 145]]}], total: 1, truncated: false}
@@ -412,6 +427,51 @@ Rectangle {
             verify(find(toolbar, "searchField"), "search field keeps its objectName")
             verify(find(list, "sortButton"), "sort button keeps its objectName")
             shot("1-overview")
+        }
+        function test_1b_vault_links() {
+            tryVerify(function () { return find(detail, "vaultSetup") && find(detail, "vaultSetup").visible })
+            app.openSettings()
+            wait(75)
+            mouseClick(find(settingsPanel, "vault:/Lab"))
+            verify(app.vaults[0].enabled)
+            settingsSheet.visible = false
+            tryVerify(function () { return !!find(detail, "backlink:Review.md") })
+            verify(!find(detail, "backlink:Ideas.canvas"))
+            find(detail, "vaultMentions").clicked()
+            tryVerify(function () { return !!find(detail, "backlink:Ideas.canvas") })
+            var row = find(detail, "backlink:Review.md")
+            var pane = row.parent
+            while (pane && !pane.scrollToItem) pane = pane.parent
+            verify(!!pane)
+            wait(100)
+            pane.scrollToItem(row, 0)
+            wait(50)
+            shot("vault")
+            mouseClick(row)
+            verify(app.calls.indexOf("openExternal:obsidian://open?vault=lab&file=Review.md") !== -1, app.calls)
+            mouseClick(row, 20, 20, Qt.RightButton)
+            keyClick(Qt.Key_Return)
+            tryVerify(function () { return app.calls.indexOf("copy:Review.md") >= 0 })
+            pane.contentY = 0
+            app.paperTabs = [{id: Fixture.ref.id, citekey: Fixture.ref.citekey, title: Fixture.ref.title, view: "pdf", page: 1}]
+            app.activeTab = 0
+            readerSheet.visible = true
+            reader.tab = app.activePaper
+            try {
+                tryVerify(function () { return !!find(reader, "backlink:Review.md") })
+            } finally {
+                readerSheet.visible = false
+                reader.tab = null
+                app.activeTab = -1
+                app.paperTabs = []
+            }
+            app.openSettings()
+            wait(75)
+            mouseClick(find(settingsPanel, "vault:/Lab"))
+            verify(!app.vaults[0].enabled)
+            settingsSheet.visible = false
+            tryVerify(function () { return find(detail, "vaultSetup").visible })
+            verify(!find(detail, "backlink:Review.md"))
         }
         function test_2_ai_summary() {
             app.detailTab = "ai"

@@ -10,7 +10,7 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS external_summaries (\
     ref_id TEXT PRIMARY KEY REFERENCES refs(id), source TEXT NOT NULL, external_id TEXT NOT NULL, \
     source_url TEXT NOT NULL, body TEXT NOT NULL, fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);";
 
-fn arxiv_id(fields: &Value) -> Option<String> {
+pub(crate) fn arxiv_id(fields: &Value) -> Option<String> {
     let doi = fields["doi"].as_str().unwrap_or("").to_ascii_lowercase();
     let raw = if let Some(id) = doi.strip_prefix("10.48550/arxiv.") {
         id.to_string()

@@ -32,6 +32,7 @@ ColumnLayout {
         property string label: ""
         property string detail: ""
         property bool checked: false
+        property bool multiple: false
         property bool available: true
         signal chosen()
         Layout.fillWidth: true
@@ -42,7 +43,7 @@ ColumnLayout {
         RowLayout {
             anchors { fill: parent; leftMargin: root.theme.space(10); rightMargin: root.theme.space(10) }
             spacing: root.theme.space(10)
-            Icon { theme: root.theme; name: choice.checked ? "radioOn" : "radioOff"; size: root.theme.title + 1; color: choice.checked ? root.theme.accentText : root.theme.muted }
+            Icon { theme: root.theme; name: choice.multiple ? (choice.checked ? "checkboxMarked" : "checkboxBlank") : (choice.checked ? "radioOn" : "radioOff"); size: root.theme.title + 1; color: choice.checked ? root.theme.accentText : root.theme.muted }
             Text { text: choice.label; color: choice.checked ? root.theme.bright : root.theme.text; font.family: root.theme.sans; font.pixelSize: root.theme.body; textFormat: Text.PlainText }
             Text { Layout.fillWidth: true; text: choice.detail; color: root.theme.dim; font.family: root.theme.sans; font.pixelSize: root.theme.small; elide: Text.ElideRight; textFormat: Text.PlainText }
         }
@@ -50,7 +51,7 @@ ColumnLayout {
             id: mouse
             anchors.fill: parent
             hoverEnabled: true
-            enabled: choice.available && !choice.checked
+            enabled: choice.available && (choice.multiple || !choice.checked)
             cursorShape: Qt.PointingHandCursor
             onClicked: choice.chosen()
         }
@@ -112,6 +113,26 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
     }
     Hint { text: "Zotero: references with their citation keys, PDFs, notes, highlights and collections, read from Zotero's own library. BibTeX: entries exported from Mendeley, EndNote, JabRef or any other manager. Either can be run again; nothing is added twice." }
+
+    SectionLabel { theme: root.theme; text: "Obsidian backlinks"; Layout.topMargin: root.theme.space(10) }
+    Hint {
+        text: root.app.vaultError || (root.app.vaultBusy ? "Checking vaults…"
+            : !root.app.vaults.length ? "Open a vault in Obsidian, then reopen Settings to see it here."
+            : "Show notes and canvases that mention a paper. Only checked vaults are scanned locally. Vault contents stay out of sync and MCP.")
+    }
+    Repeater {
+        model: root.app.vaults
+        Choice {
+            required property var modelData
+            objectName: "vault:" + modelData.path
+            multiple: true
+            available: !root.app.vaultBusy
+            checked: modelData.enabled
+            label: modelData.name
+            detail: modelData.path
+            onChosen: root.app.loadVaults({path: modelData.path, enabled: !checked})
+        }
+    }
 
     SectionLabel { theme: root.theme; text: "Theme"; Layout.topMargin: root.theme.space(10) }
     RowLayout {

@@ -26,6 +26,18 @@ Blank-query browsing uses `citekey` order by default for API compatibility. `sor
 
 `get_reference` returns source field values and a normalized editable BibTeX-family representation. Notes are opt-in. `include_history` explicitly asks for prior revisions and is CLI-only. Full original import text is retained in the database. It always includes `pdf_path` (an existing local PDF, or `null`); full attachment detail stays opt-in via `include_attachments`. Search hits carry `has_pdf` and `has_abstract`.
 
+## Local Obsidian backlinks
+
+These service calls are excluded from MCP. They never modify vault files or add vault data to a reference.
+
+| Method | Parameters |
+| --- | --- |
+| `vault_config` | `{}` lists vaults from Obsidian on this computer with their paths and enabled flags. |
+| `vault_configure` | `path` (registered vault directory), `enabled` (boolean). Saves this choice in the local Omabib config and returns the updated vault list. |
+| `vault_backlinks` | `ref_id` (UUID or citekey), optional `refresh: true` to bypass the five-second scan interval. |
+
+Backlinks include `configured` and `items`. Each result has `vault`, relative `path`, `title`, `kind` (note or canvas), `strength`, `matches` and `obsidian_url`. A file appears once even when several identifiers match. If `incomplete` is true, at least one vault or file could not be scanned or a scan limit was reached.
+
 ## Adding references
 
 | Method | Parameters |

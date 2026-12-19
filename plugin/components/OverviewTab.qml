@@ -135,4 +135,6 @@ ScrollPane {
             }
         }
     }
+
+    VaultLinks { Layout.fillWidth: true; app: root.app; theme: root.theme }
 }

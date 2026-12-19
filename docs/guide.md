@@ -178,13 +178,23 @@ Links inside the paper jump to their page, and web links open in your browser. *
 
 Right-click a PDF page or selected text and choose **Copy link**. Paste the Markdown link into a note to return to that page. Right-click a saved highlight instead to link directly to the marked passage. If you delete the highlight, the link still opens the page.
 
-**Copy as Obsidian quote** copies a quote callout with the passage, a link back to Omabib, the page citation and any highlight comment. Both commands use the clipboard. Omabib never needs access to your vault.
+**Copy as Obsidian quote** copies a quote callout with the passage, a link back to Omabib, the page citation and any highlight comment. Both commands use the clipboard and work without vault access.
 
 The Linux installer registers a handler for `omabib://` links. If you already use a custom handler, you can switch to the installed one after upgrading with this command.
 
 ```sh
 xdg-mime default io.github.atomashevic.omabib-url.desktop x-scheme-handler/omabib
 ```
+
+### Finding notes that mention a paper
+
+In **Settings → Obsidian backlinks**, check the vaults to search on this computer. The list comes from Obsidian. If a vault is missing, open it in Obsidian and reopen Settings. All vaults start unchecked.
+
+Look for **In Obsidian** below Projects in **Overview** or in the reader’s **Abstract** pane. Click a note or canvas to open it in Obsidian. Right-click to copy its vault-relative path. **Refresh** checks for edits, additions and deletions immediately.
+
+Direct matches appear first. These include Omabib links, citations such as `[@key]`, notes named `@key.md`, simple frontmatter fields (`citekey`, `omabib` or `doi`) and linked PDFs. A copied PDF can match by identical contents even if its name changed. Expand **+N mentions** for files that only mention a DOI or modern arXiv ID in the text.
+
+Omabib reads selected vaults locally. It keeps the index in memory, writes nothing to the vault and sends no backlinks through sync or MCP. Hidden entries and symlinks are skipped. A scan checks up to 50,000 entries per vault and reads Markdown and canvas files up to 2 MiB each. Vault choices are stored separately in `~/.config/omabib/obsidian.json`. Each vault’s optional `exclude` list accepts relative glob patterns such as `["Private/**", "Archive/**"]`.
 
 ### Theme colors
 
@@ -239,9 +249,10 @@ Omabib's own chats are connected already. If you used the old `omabib-mcp` compa
 
 ## Settings
 
-The **Settings** button at the bottom of the sidebar opens them. Changes apply immediately and are saved in `~/.config/omabib/settings.json`; `omabib-settings` prints or changes them from a terminal (`omabib-settings set ai_cli claude`).
+The **Settings** button at the bottom of the sidebar opens them. Except for vault choices, changes apply immediately and are saved in `~/.config/omabib/settings.json`; `omabib-settings` prints or changes them from a terminal (`omabib-settings set ai_cli claude`).
 
 - **Bring in your library:** **Import from Zotero…** and **Import BibTeX file…**.
+- **Obsidian backlinks** lets you [choose vaults](#finding-notes-that-mention-a-paper) on this computer.
 - **Theme:** System (follows your desktop's light or dark setting), Light, Dark, or Omarchy. Omarchy appears when `~/.local/state/omarchy/current/theme/colors.toml` parses, and a new config chooses it. System, Light or Dark already written in `settings.json` stay as they are. An open window follows a theme change, including when Omarchy replaces the theme directory. `mode` `light` or `dark` in that file decides which; with no `mode`, the background does. A file that does not parse keeps the palette already on screen.
 - **Reading font:** Mona Sans or Source Serif 4, for titles, abstracts and notes.
 - **PDF pages:** **Original colors** or **Theme colors** (see [Theme colors](#theme-colors)).

@@ -469,6 +469,17 @@ mod tests {
     }
 
     #[test]
+    fn vault_operations_are_private() {
+        for name in ["vault_config", "vault_configure", "vault_backlinks"] {
+            let result = response(
+                &json!({"id":1,"method":"tools/call","params":{"name":name}}),
+                &|_, _| panic!("must not call service"),
+            );
+            assert_eq!(result["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
     fn tool_errors_and_images_keep_their_mcp_envelopes() {
         let request = json!({"id":7,"method":"tools/call","params":{"name":"get_reference"}});
         let error = response(&request, &|_, _| anyhow::bail!("missing"));
