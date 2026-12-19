@@ -874,3 +874,31 @@ fn a_recording_library_tombstones_highlights_deleted_the_old_way() {
     );
     assert_eq!(user_version(&path), 1);
 }
+
+#[test]
+fn reconnect_keeps_highlight_history_and_merges_offline_fields() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let (_, _, id) = add_highlight_on(&a, "alpha", "Alpha paper");
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    let device = b.device();
+    highlights::update(&b.lib, &id, Some("green"), None).unwrap();
+    settle(&[&a, &b]);
+    let seq = b.state_i64("ann_seq");
+    b.call("sync_disconnect", json!({}));
+    highlights::update(&b.lib, &id, None, Some("Offline comment")).unwrap();
+    highlights::update(&a.lib, &id, Some("red"), None).unwrap();
+    a.sync();
+    b.call("sync_connect", json!({"provider":"folder","path":shared.path()}));
+    b.call("sync_start", json!({"mode":"merge"}));
+    settle(&[&a, &b]);
+    assert_eq!(b.device(), device);
+    assert!(b.state_i64("ann_seq") > seq);
+    for c in [&a, &b] {
+        let highlight = highlights::get(&c.lib, &id).unwrap().unwrap();
+        assert_eq!(highlight["color"], "red");
+        assert_eq!(highlight["comment"], "Offline comment");
+    }
+}

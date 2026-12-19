@@ -419,6 +419,7 @@ impl Sync {
     fn cycle(&self, lib: &Library) -> Result<Summary> {
         let (me, provider) = {
             let c = crate::db::read_connection(&lib.path)?;
+            get(&c, "library")?.context("Sync is not set up")?;
             (
                 get(&c, "device")?.context("Sync is not set up")?,
                 serde_json::from_str::<Value>(
@@ -896,6 +897,7 @@ impl Sync {
         }
         Ok(json!({
             "exists": true,
+            "can_resume": can_resume(&c, &library)?,
             "library": library,
             "counts": header["counts"],
             "last_device": last.as_ref().map(|l| l["name"].clone()),
@@ -920,7 +922,13 @@ impl Sync {
         };
         let store = open_store(&provider)?;
         let _guard = self.cycle.lock().unwrap();
-        let marker = library_marker(store.as_ref())?;
+        let marker = library_marker(store.as_ref())?
+            .map(|bytes| serde_json::from_slice::<Value>(&bytes))
+            .transpose()?;
+        let resume = match &marker {
+            Some(library) => can_resume(&crate::db::read_connection(&lib.path)?, library)?,
+            None => false,
+        };
         let me = uuid::Uuid::new_v4().to_string();
         match mode {
             "new" => {
@@ -948,20 +956,36 @@ impl Sync {
                     tx.commit()?;
                 }
             }
+            "merge" if resume => {
+                // The normal cycle flushes offline edits against the retained base
+                // before applying unseen batches, including highlight changes.
+                backup(lib, mode)?;
+                lib.writer.lock().unwrap().execute(
+                    "UPDATE sync_state SET key='library' WHERE key='paused_library'",
+                    [],
+                )?;
+            }
             "join" | "merge" | "replace" => {
-                let bytes = marker.context("There is no Omabib library in this storage yet")?;
+                let library = marker.context("There is no Omabib library in this storage yet")?;
+                let id = library["library_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("Missing library ID in library.json")?;
+                ensure!(
+                    mode != "join" || !resume,
+                    "Choose Merge to sync offline changes or Replace to discard them"
+                );
                 ensure!(
                     mode != "join" || local_refs == 0,
                     "This computer already has references; choose Merge or Replace"
                 );
-                let library: Value = serde_json::from_slice(&bytes)?;
                 let name = latest_snapshot(store.as_ref())?
                     .context("The shared library has no snapshot yet")?;
                 self.set_status("syncing", "Downloading the library");
                 let (header, changes) =
                     format::read_snapshot(&store.read(&format!("snapshots/{name}"))?)?;
                 let clips = fetch_clips(lib, store.as_ref(), changes.iter())?;
-                if local_refs > 0 {
+                if local_refs > 0 || resume {
                     backup(lib, mode)?;
                 }
                 let mut c = lib.writer.lock().unwrap();
@@ -1006,7 +1030,7 @@ impl Sync {
                     annotations::queue_untracked(&tx)?;
                 }
                 set(&tx, "hlc", &clock.to_string())?;
-                set(&tx, "library", library["library_id"].as_str().unwrap_or(""))?;
+                set(&tx, "library", id)?;
                 set(&tx, "record", "1")?;
                 tx.commit()?;
                 drop(c);
@@ -1124,10 +1148,17 @@ impl Sync {
             job.cancel();
         }
         let provider = {
-            let w = lib.writer.lock().unwrap();
-            let p = get(&w, "provider")?;
-            reset(&w)?;
-            w.execute("DELETE FROM sync_state WHERE key='provider'", [])?;
+            let mut w = lib.writer.lock().unwrap();
+            let tx = w.transaction()?;
+            let p = get(&tx, "provider")?;
+            // Leave the local edit triggers active, but remove the active library
+            // so even reconnecting storage cannot send changes before Merge.
+            tx.execute(
+                "UPDATE sync_state SET key='paused_library' WHERE key='library'",
+                [],
+            )?;
+            tx.execute("DELETE FROM sync_state WHERE key='provider'", [])?;
+            tx.commit()?;
             p
         };
         if let Some(p) = provider.and_then(|p| serde_json::from_str::<Value>(&p).ok())
@@ -1147,6 +1178,13 @@ impl Sync {
         };
         self.status_json()
     }
+}
+
+fn can_resume(c: &Connection, library: &Value) -> Result<bool> {
+    let paused = get(c, "paused_library")?;
+    Ok(paused
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && Some(id) == library["library_id"].as_str()))
 }
 
 /// Forgets everything about a previous sync except where to sync.
@@ -1322,6 +1360,9 @@ fn fetch_clips<'a>(
 pub fn fetch_attachment(lib: &Library, attachment_id: &str) -> Result<Option<PathBuf>> {
     let (provider, blob, sha, citekey) = {
         let c = crate::db::read_connection(&lib.path)?;
+        if get(&c, "library")?.is_none() {
+            return Ok(None);
+        }
         let Some(provider) =
             get(&c, "provider")?.and_then(|p| serde_json::from_str::<Value>(&p).ok())
         else {

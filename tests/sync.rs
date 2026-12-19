@@ -981,3 +981,119 @@ fn queued_legacy_name_is_upgraded_before_upload() {
     );
     assert_eq!(a.count("SELECT count(*) FROM sync_uploads"), 0);
 }
+
+#[test]
+fn merge_after_disconnect_keeps_edits_deletions_and_concurrent_note_versions() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{kept,title={Original}}");
+    let gone = a.import("@article{gone,title={Delete this}}");
+    let note = a.note(&rid, "Original note");
+    let contested = a.note(&rid, "Original shared note");
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    b.edit_note(&note, "Saved before disconnect");
+    b.call("sync_disconnect", json!({}));
+    edit(&b, &rid, "@article{kept,title={Offline edit}}");
+    b.delete_ref(&gone);
+    b.edit_note(&contested, "Local version");
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    a.edit_note(&contested, "Remote version");
+    a.note(&rid, "Remote addition");
+    a.sync();
+    let status = b.call(
+        "sync_connect",
+        json!({"provider":"folder","path":shared.path()}),
+    );
+    assert_eq!(status["configured"], false);
+    b.call("sync_start", json!({"mode":"merge"}));
+    settle(&[&a, &b]);
+    assert_same(&a, &b);
+    assert_eq!(
+        b.count("SELECT count(*) FROM refs WHERE title='Offline edit'"),
+        1
+    );
+    assert_eq!(b.count("SELECT count(*) FROM refs"), 1);
+    for body in [
+        "Saved before disconnect",
+        "Local version",
+        "Remote version",
+        "Remote addition",
+    ] {
+        assert_eq!(
+            b.count(&format!("SELECT count(*) FROM notes WHERE body='{body}'")),
+            1,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        b.count("SELECT count(*) FROM sync_conflicts WHERE kind='note_copy'"),
+        1
+    );
+}
+
+#[test]
+fn deleting_the_last_reference_offline_requires_an_explicit_choice() {
+    for mode in ["merge", "replace"] {
+        let shared = tempfile::tempdir().unwrap();
+        let a = Computer::new(shared.path());
+        let rid = a.import("@article{last,title={Last paper}}");
+        a.call("sync_start", json!({"mode":"new"}));
+        let mut b = Computer::new(shared.path());
+        b.call("sync_start", json!({"mode":"join"}));
+        b.call("sync_disconnect", json!({}));
+        b.delete_ref(&rid);
+        let path = b.lib.path.clone();
+        drop(b.lib);
+        b.lib = Library::open_with_vocabulary(path, false).unwrap();
+        b.call(
+            "sync_connect",
+            json!({"provider":"folder","path":shared.path()}),
+        );
+        assert_eq!(b.call("sync_inspect", json!({}))["can_resume"], true);
+        assert!(b.lib.call("sync_now", &json!({})).is_err());
+        assert!(b.lib.call("sync_start", &json!({"mode":"join"})).is_err());
+        a.sync();
+        assert_eq!(a.count("SELECT count(*) FROM refs"), 1);
+        b.call("sync_start", json!({"mode":mode}));
+        settle(&[&a, &b]);
+        assert_same(&a, &b);
+        assert_eq!(
+            a.count("SELECT count(*) FROM refs"),
+            i64::from(mode == "replace")
+        );
+        assert_eq!(
+            std::fs::read_dir(b._dir.path().join("backups"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn merge_into_another_library_does_not_resume_the_previous_device() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let a = Computer::new(first.path());
+    a.import("@article{first,title={First}}");
+    a.call("sync_start", json!({"mode":"new"}));
+    a.call("sync_disconnect", json!({}));
+    let b = Computer::new(second.path());
+    b.import("@article{second,title={Second}}");
+    b.call("sync_start", json!({"mode":"new"}));
+    a.call(
+        "sync_connect",
+        json!({"provider":"folder","path":second.path()}),
+    );
+    assert_eq!(a.call("sync_inspect", json!({}))["can_resume"], false);
+    a.call("sync_start", json!({"mode":"merge"}));
+    settle(&[&a, &b]);
+    assert_same(&a, &b);
+    assert_eq!(b.count("SELECT count(*) FROM refs"), 2);
+    assert_eq!(
+        a.count("SELECT count(*) FROM sync_state WHERE key='paused_library'"),
+        0
+    );
+}

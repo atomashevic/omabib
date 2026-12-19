@@ -20,6 +20,8 @@ ColumnLayout {
     readonly property bool waiting: !!connecting && ["starting", "browser", "finishing"].indexOf(connecting.state) >= 0
     readonly property string page: s.configured ? "status" : waiting ? "connecting" : s.connected ? "found" : "choose"
     readonly property var found: app.syncFound
+    readonly property bool canResume: !!(found && found.can_resume)
+    readonly property bool offerMerge: canResume || !!(found && found.local && found.local.references > 0)
     readonly property string placeLabel: s.provider ? (s.provider.label === "Folder" ? "the folder" : s.provider.label) : ""
     // "folder" or "rclone" while one of those asks for more.
     property string choosing: ""
@@ -240,16 +242,19 @@ ColumnLayout {
                 text: root.found && root.found.last_device ? "Last synced from " + root.found.last_device + ", " + Format.relativeTime(root.found.last_updated) + "." : ""
             }
             Hint {
-                visible: !!(root.found && root.found.local && root.found.local.references > 0)
+                visible: root.canResume
+                text: "Merge syncs changes made while disconnected, including deletions. Replace discards those changes. Omabib backs up this computer’s library first."
+            }
+            Hint {
+                visible: root.offerMerge && !root.canResume
                 text: root.found && root.found.local ? "This computer has " + root.count(root.found.local.references, "reference") + " and " + root.count(root.found.local.notes, "note") + ". Merge keeps everything from both; Replace uses only the synced library. Either way Omabib backs up this computer's library first." : ""
             }
             RowLayout {
                 spacing: root.theme.space(8)
                 Layout.topMargin: root.theme.space(4)
-                readonly property bool empty: !(root.found && root.found.local && root.found.local.references > 0)
-                TextButton { objectName: "syncJoin"; theme: root.theme; variant: "primary"; visible: parent.empty; text: "Use it"; busy: root.app.syncWorking; onClicked: root.app.startSync("join") }
-                TextButton { objectName: "syncMerge"; theme: root.theme; variant: "primary"; visible: !parent.empty; text: "Merge"; busy: root.app.syncWorking; onClicked: root.app.startSync("merge") }
-                TextButton { objectName: "syncReplace"; theme: root.theme; visible: !parent.empty; text: "Replace this computer's library"; enabled: !root.app.syncWorking; onClicked: root.app.startSync("replace") }
+                TextButton { objectName: "syncJoin"; theme: root.theme; variant: "primary"; visible: !root.offerMerge; text: "Use it"; busy: root.app.syncWorking; onClicked: root.app.startSync("join") }
+                TextButton { objectName: "syncMerge"; theme: root.theme; variant: "primary"; visible: root.offerMerge; text: "Merge"; busy: root.app.syncWorking; onClicked: root.app.startSync("merge") }
+                TextButton { objectName: "syncReplace"; theme: root.theme; visible: root.offerMerge; text: "Replace this computer's library"; enabled: !root.app.syncWorking; onClicked: root.app.startSync("replace") }
             }
         }
         ColumnLayout {

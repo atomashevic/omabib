@@ -245,7 +245,7 @@ Sync keeps your library the same on all your computers, through storage you alre
 
 1. **Choose where:** Google Drive, Dropbox, OneDrive, a folder on this computer (kept in sync by Syncthing, Nextcloud or Dropbox's own app), or **Other**: any storage rclone reaches, such as S3, R2, B2 or WebDAV.
 2. **Sign in:** cloud storage goes through [rclone](https://rclone.org). If it isn't installed, install it (`brew install rclone` on a Mac; `sudo apt install rclone`, `sudo dnf install rclone` or `sudo pacman -S rclone` on Linux) and the dialog continues by itself. Signing in needs rclone 1.56 or newer; Ubuntu 22.04 packages 1.53, so there install it from [rclone.org/install](https://rclone.org/install/) instead. Omabib opens the provider's sign-in page, and after you press **Allow** the dialog carries on. OneDrive's page names rclone, the tool Omabib uses to reach it.
-3. **Start or join:** the first computer uploads its library. On the next one, Omabib shows what it found ("1,617 references, 13 notes, 17 PDFs, last synced from laptop 4 minutes ago"). An empty library joins with **Use it**. One that already has references offers **Merge**, which keeps everything from both, or **Replace this computer's library**. Either way, the local library is backed up first (the three newest backups are kept in `~/.local/share/omabib/backups/`).
+3. **Start or join:** the first computer uploads its library. On the next one, Omabib shows what it found ("1,617 references, 13 notes, 17 PDFs, last synced from laptop 4 minutes ago"). A new, empty library joins with **Use it**. One that already has references offers **Merge**, which keeps everything from both, or **Replace this computer's library**. Either way, the local library is backed up first (the three newest backups are kept in `~/.local/share/omabib/backups/`).
 
 From then on, sync runs by itself: about 30 seconds after you stop editing, every 5 minutes, when the window opens, and when you press **Sync**. Changes from other computers appear in the open window.
 
@@ -260,7 +260,7 @@ From then on, sync runs by itself: about 30 seconds after you stop editing, ever
 - **Two papers with the same citation key:** one gets a suffix.
 - **Projects with the same name:** they become one.
 
-**Stop syncing this computer** in the Sync dialog leaves its library as it is.
+**Stop syncing this computer** disconnects storage and keeps the library and its sync history on this computer. Omabib records further edits locally. When you reconnect to the same shared library, choose **Merge** to sync those edits and deletions, even if you deleted the last reference. The same conflict rules apply. Choose **Replace this computer’s library** to discard offline changes and load the shared copy. Omabib backs up the local library before either choice.
 
 ### Google Drive
 

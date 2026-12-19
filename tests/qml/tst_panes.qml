@@ -1332,6 +1332,12 @@ Rectangle {
             wait(50)
             verify(find(syncPanel, "syncMerge").visible && find(syncPanel, "syncReplace").visible && !find(syncPanel, "syncJoin").visible)
             shot("14e-sync-merge")
+            // Deleting the last reference offline still requires a merge decision.
+            app.syncFound = Object.assign({}, app.syncFound, {can_resume: true, local: {references: 0, notes: 0, pdfs: 0}})
+            wait(50)
+            verify(find(syncPanel, "syncMerge").visible && find(syncPanel, "syncReplace").visible && !find(syncPanel, "syncJoin").visible)
+            mouseClick(find(syncPanel, "syncMerge"))
+            verify(app.calls.indexOf("startSync:merge") >= 0)
             app.syncFound = {exists: false, local: {references: 1617, notes: 13, pdfs: 17}}
             wait(50)
             verify(find(syncPanel, "syncStart").visible)
