@@ -255,7 +255,7 @@ From then on, sync runs by itself: about 30 seconds after you stop editing, ever
 
 - **Different fields or papers:** everything merges. For the same field, the later edit wins on every computer.
 - **A note edited on two computers:** the later edit wins everywhere. The other version is kept as a second note, and **Needs attention → Sync** offers **Keep both**, **Keep mine** or **Keep theirs**.
-- **Deleted on one computer after you changed it on another:** the deletion wins, and your changes are kept for **Restore**.
+- **A paper or note was deleted on another computer.** The deletion takes effect. If you made a later edit here, open **Needs attention → Sync** and choose **Restore** to sync a new copy. A new highlight, PDF link or project assignment can trigger this choice even if the entry and notes stayed the same. Restoring a paper brings back its saved notes and clips, highlights and comments, attachment links, cached summary and memberships in projects that still exist. Restoring an individual note also restores its clip. **Let it go** discards the saved copy. Local chats and note revision history are excluded.
 - **The same paper added on two computers before they synced:** both stay, and Omabib points out the pair so you can delete one.
 - **Two papers with the same citation key:** one gets a suffix.
 - **Projects with the same name:** they become one.

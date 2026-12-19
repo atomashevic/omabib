@@ -342,7 +342,7 @@ ColumnLayout {
                     Text {
                         Layout.fillWidth: true
                         text: conflict.modelData.kind === "note_copy" ? "The other computer's edit is in the note now; yours was kept as a second note."
-                            : conflict.modelData.kind === "deleted" ? "Your changes were kept. Restore brings the paper and its notes back."
+                            : conflict.modelData.kind === "deleted" ? "Restore creates a new copy of the saved items and syncs it to your other computers."
                             : "Both references are kept. Delete the one you don't need, or keep both."
                         color: root.theme.dim; font.family: root.theme.sans; font.pixelSize: root.theme.small; wrapMode: Text.Wrap; textFormat: Text.PlainText
                     }

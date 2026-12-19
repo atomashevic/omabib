@@ -22,7 +22,7 @@ fn recording(c: &Connection) -> Result<bool> {
     Ok(super::get(c, "record")?.as_deref() == Some("1"))
 }
 
-fn load(c: &Connection, key: &str) -> Result<Option<Base>> {
+pub(super) fn load(c: &Connection, key: &str) -> Result<Option<Base>> {
     Ok(c.query_row(
         "SELECT data,clocks,deleted FROM ann_base WHERE kind='highlight' AND key=?",
         [key],
@@ -70,7 +70,7 @@ pub fn ids(c: &Connection) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-fn read_row(c: &Connection, key: &str) -> Result<Option<Map<String, Value>>> {
+pub(super) fn read_row(c: &Connection, key: &str) -> Result<Option<Map<String, Value>>> {
     let row = c
         .query_row(
             "SELECT ref_id,attachment_id,source_sha256,page,rects,quote,color,comment,created_at,updated_at FROM highlights WHERE id=?",
@@ -97,7 +97,7 @@ fn read_row(c: &Connection, key: &str) -> Result<Option<Map<String, Value>>> {
     }))
 }
 
-fn write_row(c: &Connection, key: &str, r: &Map<String, Value>) -> Result<()> {
+pub(super) fn write_row(c: &Connection, key: &str, r: &Map<String, Value>) -> Result<()> {
     let text = |k: &str| {
         r.get(k)
             .and_then(Value::as_str)

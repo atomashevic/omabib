@@ -1097,3 +1097,210 @@ fn merge_into_another_library_does_not_resume_the_previous_device() {
         0
     );
 }
+
+#[test]
+fn newer_highlight_alone_can_restore_a_deleted_paper_and_its_links() {
+    use omabib::highlights;
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{lost,title={Lost paper}}");
+    let project = a.call("create_project", json!({"name":"Reading"}))["id"].clone();
+    a.call(
+        "associate",
+        json!({"ref_id":rid,"project_id":project,"labels":["core"]}),
+    );
+    let pdf = a._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "annotation");
+    let aid = a.call("add_pdf", json!({"ref_id":rid,"path":pdf}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let clip = a.call(
+        "add_visual_note",
+        json!({"ref_id":rid,"project_id":project,"body":"Figure","provenance":"human",
+            "source_pdf":pdf,"page":1,"rect_pt":{"x":72,"y":80,"width":200,"height":40}}),
+    );
+    let original: Vec<u8> = read_connection(&a.lib.path)
+        .unwrap()
+        .query_row("SELECT data FROM note_images", [], |r| r.get(0))
+        .unwrap();
+    let highlight = highlights::create(
+        &a.lib,
+        &rid,
+        &aid,
+        1,
+        &[[72., 680., 240., 710.]],
+        "annotation",
+    )
+    .unwrap();
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    b.delete_ref(&rid);
+    b.sync();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    highlights::update(
+        &a.lib,
+        highlight["id"].as_str().unwrap(),
+        Some("green"),
+        Some("Keep me"),
+    )
+    .unwrap();
+    a.sync();
+    let conflicts = a.call("sync_conflicts", json!({}))["conflicts"].clone();
+    assert_eq!(conflicts.as_array().unwrap().len(), 1, "{conflicts}");
+    assert_eq!(a.count("SELECT count(*) FROM refs"), 0);
+    let args = json!({"id":conflicts[0]["id"],"action":"restore"});
+    // A write failure late in Restore must leave the saved copy intact.
+    let c = read_connection(&a.lib.path).unwrap();
+    c.execute_batch("CREATE TRIGGER fail_clip BEFORE INSERT ON note_images BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+    assert!(a.lib.call("sync_resolve", &args).is_err());
+    assert_eq!(a.count("SELECT count(*) FROM refs"), 0);
+    assert_eq!(a.count("SELECT count(*) FROM sync_conflict_clips"), 1);
+    c.execute_batch("DROP TRIGGER fail_clip").unwrap();
+    let restored = a.call("sync_resolve", args.clone())["ref_id"].clone();
+    assert_eq!(a.count("SELECT count(*) FROM sync_conflict_clips"), 0);
+    assert_ne!(restored, rid);
+    assert!(a.lib.call("sync_resolve", &args).is_err());
+    settle(&[&a, &b]);
+    assert_same(&a, &b);
+    for computer in [&a, &b] {
+        let c = read_connection(&computer.lib.path).unwrap();
+        let (hid,new_aid): (String,String) = c.query_row(
+            "SELECT h.id,a.id FROM highlights h JOIN attachments a ON h.attachment_id=a.id AND h.ref_id=a.ref_id
+             WHERE h.ref_id=? AND h.source_sha256=a.fingerprint AND h.color='green' AND h.comment='Keep me' AND h.quote='annotation'",
+             [restored.as_str().unwrap()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_ne!(highlight["id"], hid);
+        assert_ne!(new_aid, aid);
+        assert_eq!(
+            computer.count("SELECT count(*) FROM associations WHERE labels='[\"core\"]'"),
+            1
+        );
+        let (nid, bytes): (String, Vec<u8>) = c
+            .query_row(
+                "SELECT note_id,data FROM note_images JOIN notes ON notes.id=note_id
+             WHERE project_id=? AND body='Figure'",
+                [project.as_str().unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_ne!(clip["id"], nid);
+        assert_eq!(bytes, original);
+        let got = computer.call("get_pdf", json!({"ref_id":restored,"download":false}));
+        assert_eq!(
+            std::fs::read(got["path"].as_str().unwrap()).unwrap(),
+            std::fs::read(&pdf).unwrap()
+        );
+    }
+    let local = a.call("get_pdf", json!({"ref_id":restored,"download":false}));
+    assert_eq!(local["path"], pdf.to_str().unwrap());
+}
+
+#[test]
+fn project_change_preserves_an_undownloaded_legacy_pdf() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{legacy,title={A shared paper}}");
+    let pdf = a._dir.path().join("legacy.pdf");
+    one_page_pdf(&pdf, "legacy");
+    a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    // Simulate a library with the original citekey-only file layout.
+    let root = shared.path().join("Omabib");
+    std::fs::rename(
+        root.join(blob_path("legacy", &pdf)),
+        root.join("pdfs/legacy.pdf"),
+    )
+    .unwrap();
+    read_connection(&b.lib.path).unwrap().execute_batch(
+        "UPDATE sync_base SET data=json_set(data,'$.blob','pdfs/legacy.pdf') WHERE kind='attachment';"
+    ).unwrap();
+    a.delete_ref(&rid);
+    a.sync();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    let project = b.call("create_project", json!({"name":"Offline"}))["id"].clone();
+    b.call(
+        "associate",
+        json!({"ref_id":rid,"project_id":project,"labels":["read"]}),
+    );
+    b.sync();
+    let id = b.call("sync_conflicts", json!({}))["conflicts"][0]["id"].clone();
+    let restored = b.call("sync_resolve", json!({"id":id,"action":"restore"}))["ref_id"].clone();
+    settle(&[&a, &b]);
+    assert_same(&a, &b);
+    assert_eq!(b.count("SELECT count(*) FROM sync_uploads"), 0);
+    for computer in [&a, &b] {
+        let got = computer.call("get_pdf", json!({"ref_id":restored,"download":false}));
+        assert_eq!(
+            std::fs::read(got["path"].as_str().unwrap()).unwrap(),
+            std::fs::read(&pdf).unwrap()
+        );
+    }
+}
+
+#[test]
+fn adding_only_a_pdf_after_remote_deletion_allows_restore() {
+    let shared = tempfile::tempdir().unwrap();
+    let a = Computer::new(shared.path());
+    let rid = a.import("@article{attachment,title={Paper}}");
+    a.call("sync_start", json!({"mode":"new"}));
+    let b = Computer::new(shared.path());
+    b.call("sync_start", json!({"mode":"join"}));
+    a.delete_ref(&rid);
+    a.sync();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    let pdf = b._dir.path().join("paper.pdf");
+    one_page_pdf(&pdf, "late attachment");
+    b.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+    b.sync();
+    let id = b.call("sync_conflicts", json!({}))["conflicts"][0]["id"].clone();
+    let restored = b.call("sync_resolve", json!({"id":id,"action":"restore"}))["ref_id"].clone();
+    settle(&[&a, &b]);
+    assert_same(&a, &b);
+    let got = a.call("get_pdf", json!({"ref_id":restored,"download":false}));
+    assert_eq!(
+        std::fs::read(got["path"].as_str().unwrap()).unwrap(),
+        std::fs::read(pdf).unwrap()
+    );
+}
+
+#[test]
+fn visual_note_conflict_keeps_the_clip_until_restore_or_dismissal() {
+    for action in ["restore", "dismiss"] {
+        let shared = tempfile::tempdir().unwrap();
+        let a = Computer::new(shared.path());
+        let rid = a.import("@article{figure,title={Figure}}");
+        let pdf = a._dir.path().join("paper.pdf");
+        one_page_pdf(&pdf, "plot");
+        a.call("add_pdf", json!({"ref_id":rid,"path":pdf}));
+        let clip = a.call(
+            "add_visual_note",
+            json!({"ref_id":rid,"project_id":null,"body":"Plot","provenance":"human",
+                "source_pdf":pdf,"page":1,"rect_pt":{"x":72,"y":80,"width":200,"height":40}}),
+        );
+        a.call("sync_start", json!({"mode":"new"}));
+        let b = Computer::new(shared.path());
+        b.call("sync_start", json!({"mode":"join"}));
+        let id = clip["id"].as_str().unwrap();
+        let preview = b.call("delete_note_preview", json!({"id":id}));
+        b.call(
+            "delete_note",
+            json!({"id":id,"expected_revision":preview["revision"],
+            "confirm_ref_id":rid,"idempotency_key":"delete-plot"}),
+        );
+        b.sync();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        a.edit_note(id, "Updated plot");
+        a.sync();
+        let conflict = a.call("sync_conflicts", json!({}))["conflicts"][0]["id"].clone();
+        assert_eq!(a.count("SELECT count(*) FROM sync_conflict_clips"), 1);
+        a.call("sync_resolve", json!({"id":conflict,"action":action}));
+        assert_eq!(a.count("SELECT count(*) FROM sync_conflict_clips"), 0);
+        settle(&[&a, &b]);
+        assert_same(&a, &b);
+        assert_eq!(a.count("SELECT count(*) FROM refs"), 1);
+        assert_eq!(b.count("SELECT count(*) FROM note_images JOIN notes ON id=note_id WHERE body='Updated plot'"),i64::from(action=="restore"));
+    }
+}

@@ -1,10 +1,12 @@
 //! Local edits become changes (`flush`); other computers' changes are merged
 //! in (`apply`). Every field carries the clock of its last change and the later
 //! clock wins, so computers applying the same changes in any order agree.
+use super::annotations;
 use super::clock::{Hlc, iso_ms, now_ms};
 use super::records::{self, KINDS};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -271,13 +273,23 @@ pub fn flush(c: &Connection, me: &str, clock: &mut Hlc) -> Result<Vec<Change>> {
                     regroup.push(claims(&b.data));
                     regroup.push(claims(&current));
                 }
+                // A restored cloud link already knows its remote filename. Send
+                // it with the new ID on the first flush, even for legacy names.
+                if kind == "attachment"
+                    && b.clocks.is_empty()
+                    && b.data.get("sha256") == current.get("sha256")
+                    && let Some(blob) = b.data.remove("blob")
+                {
+                    current.insert("blob".into(), blob);
+                    b.data.clear();
+                }
                 let mut changed = Map::new();
                 for (f, v) in current {
                     if b.data.get(&f) != Some(&v) {
                         changed.insert(f, v);
                     }
                 }
-                if kind == "attachment" {
+                if kind == "attachment" && !changed.contains_key("blob") {
                     let sha = changed
                         .get("sha256")
                         .or_else(|| b.data.get("sha256"))
@@ -758,7 +770,12 @@ impl Applier<'_> {
             return Ok(());
         }
         let newer = |kind: &str, key: &str| -> Result<bool> {
-            Ok(load_base(c, kind, key)?.is_some_and(|b| {
+            let base = if kind == "highlight" {
+                annotations::load(c, key)?
+            } else {
+                load_base(c, kind, key)?
+            };
+            Ok(base.is_some_and(|b| {
                 b.clocks
                     .values()
                     .any(|h| device_of(h) == self.me && h.as_str() > hlc)
@@ -772,13 +789,47 @@ impl Applier<'_> {
         } else {
             vec![key.to_string()]
         };
-        let mut any = kind == "ref" && newer("ref", key)?;
-        for id in note_ids {
-            if newer("note", &id)? {
+        let mut any = kind == "ref" && (newer("ref", key)? || newer("summary", key)?);
+        let mut links = SavedLinks::default();
+        if kind == "ref" {
+            let mut stmt =
+                c.prepare("SELECT id,path,file_type,fingerprint FROM attachments WHERE ref_id=?")?;
+            for row in stmt.query_map([key], |r| {
+                Ok(SavedAttachment {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    file_type: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                })
+            })? {
+                let link = row?;
+                any |= newer("attachment", &link.id)?;
+                links.attachments.push(link);
+            }
+            let mut stmt = c.prepare("SELECT project_id FROM associations WHERE ref_id=?")?;
+            for project in stmt.query_map([key], |r| r.get::<_, String>(0))? {
+                let assoc = format!("{key}|{}", project?);
+                any |= newer("assoc", &assoc)?;
+                if let Some(row) = records::read(c, "assoc", &assoc)? {
+                    links.associations.push(row);
+                }
+            }
+            let mut stmt = c.prepare("SELECT id FROM highlights WHERE ref_id=?")?;
+            for id in stmt.query_map([key], |r| r.get::<_, String>(0))? {
+                let id = id?;
+                any |= newer("highlight", &id)?;
+                if let Some(row) = annotations::read_row(c, &id)? {
+                    links.highlights.push(row);
+                }
+            }
+            links.summary = records::read(c, "summary", key)?;
+        }
+        for id in &note_ids {
+            if newer("note", id)? || newer("image", id)? {
                 any = true;
             }
-            if let Some(n) = records::read(c, "note", &id)? {
-                notes.push(json!({"id": id, "record": n}));
+            if let Some(n) = records::read(c, "note", id)? {
+                notes.push(json!({"id": id, "record": n, "image": records::read(c,"image",id)?}));
             }
         }
         if !any {
@@ -816,15 +867,25 @@ impl Applier<'_> {
         } else {
             format!("A note on “{title}” was deleted on {device} after you changed it here")
         };
+        let conflict = uuid::Uuid::new_v4().to_string();
         c.execute(
             "INSERT INTO sync_conflicts(id,kind,ref_id,summary,detail,created_at) VALUES(?,'deleted',?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             params![
-                uuid::Uuid::new_v4().to_string(),
+                conflict,
                 ref_id,
                 summary,
-                json!({"kind": kind, "key": key, "reference": reference, "notes": notes, "device": device}).to_string(),
+                json!({"kind": kind, "key": key, "reference": reference, "notes": notes, "links": links, "device": device}).to_string(),
             ],
         )?;
+        // Keep binary data out of sync_conflicts RPC responses. On restore or
+        // dismissal the foreign key removes these private copies.
+        for note in note_ids {
+            c.execute(
+                "INSERT INTO sync_conflict_clips(conflict_id,note_id,data)
+                       SELECT ?,note_id,data FROM note_images WHERE note_id=?",
+                params![conflict, note],
+            )?;
+        }
         self.out.conflicts += 1;
         Ok(())
     }
@@ -1055,8 +1116,84 @@ fn merge_fields(b: &mut Base, other: &Base) {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedAttachment {
+    id: String,
+    path: String,
+    file_type: String,
+    fingerprint: Option<String>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct SavedLinks {
+    attachments: Vec<SavedAttachment>,
+    associations: Vec<Map<String, Value>>,
+    highlights: Vec<Map<String, Value>>,
+    summary: Option<Map<String, Value>>,
+}
+
+impl SavedLinks {
+    fn restore(self, c: &Connection, rid: &str) -> Result<()> {
+        let mut ids = HashMap::new();
+        for link in self.attachments {
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = if link.path.starts_with(records::CLOUD_PATH) {
+                // The tombstone retains the original blob. A placeholder has no
+                // local file to upload under a newly generated name.
+                if let Some(old) = load_base(c, "attachment", &link.id)?
+                    && let Some(blob) = old.data.get("blob")
+                    && let Some(sha) = &link.fingerprint
+                    && old.data.get("sha256").and_then(Value::as_str) == Some(sha.as_str())
+                {
+                    let mut base = Base::default();
+                    base.data.insert("blob".into(), blob.clone());
+                    base.data.insert("sha256".into(), json!(sha));
+                    save_base(c, "attachment", &id, &base)?;
+                }
+                format!("{}{id}", records::CLOUD_PATH)
+            } else {
+                link.path
+            };
+            c.execute(
+                "INSERT INTO attachments(id,ref_id,path,file_type,fingerprint) VALUES(?,?,?,?,?)",
+                params![id, rid, path, link.file_type, link.fingerprint],
+            )?;
+            ids.insert(link.id, id);
+        }
+        for mut row in self.highlights {
+            row.insert("ref_id".into(), json!(rid));
+            if let Some(id) = row
+                .get("attachment_id")
+                .and_then(Value::as_str)
+                .and_then(|old| ids.get(old))
+            {
+                row.insert("attachment_id".into(), json!(id));
+            }
+            annotations::write_row(c, &uuid::Uuid::new_v4().to_string(), &row)?;
+        }
+        let clips = HashMap::new();
+        for assoc in self.associations {
+            let project = alias(
+                c,
+                "project",
+                assoc
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .context("Missing project ID")?,
+            )?;
+            if records::exists(c, "project", &project)? {
+                records::write(c, "assoc", &format!("{rid}|{project}"), &assoc, &clips)?;
+            }
+        }
+        if let Some(summary) = self.summary {
+            records::write(c, "summary", rid, &summary, &clips)?;
+        }
+        Ok(())
+    }
+}
+
 /// Restores records saved from a deletion as new ones, which then sync.
-pub fn restore(c: &Connection, detail: &Value) -> Result<Option<String>> {
+pub fn restore(c: &Connection, conflict: &str, detail: &Value) -> Result<Option<String>> {
     let clips = HashMap::new();
     let mut ref_id = detail["notes"]
         .get(0)
@@ -1084,6 +1221,10 @@ pub fn restore(c: &Connection, detail: &Value) -> Result<Option<String>> {
             r.insert("doi".into(), Value::Null);
         }
         records::write(c, "ref", &id, &r, &clips)?;
+        // Conflicts saved before linked records were captured have no links field.
+        if let Some(value) = detail.get("links") {
+            SavedLinks::deserialize(value)?.restore(c, &id)?;
+        }
         ref_id = Some(id);
     }
     let Some(ref_id) = ref_id else {
@@ -1098,20 +1239,34 @@ pub fn restore(c: &Connection, detail: &Value) -> Result<Option<String>> {
     for n in detail["notes"].as_array().into_iter().flatten() {
         if let Some(Value::Object(mut record)) = n.get("record").cloned() {
             record.insert("ref_id".into(), json!(ref_id));
-            if let Some(p) = record.get("project_id").and_then(Value::as_str)
-                && c.query_row("SELECT 1 FROM projects WHERE id=?", [p], |_| Ok(()))
-                    .optional()?
-                    .is_none()
-            {
-                record.insert("project_id".into(), Value::Null);
+            if let Some(p) = record.get("project_id").and_then(Value::as_str) {
+                let project = alias(c, "project", p)?;
+                let value = if records::exists(c, "project", &project)? {
+                    json!(project)
+                } else {
+                    Value::Null
+                };
+                record.insert("project_id".into(), value);
             }
-            records::write(
-                c,
-                "note",
-                &uuid::Uuid::new_v4().to_string(),
-                &record,
-                &clips,
-            )?;
+            let id = uuid::Uuid::new_v4().to_string();
+            records::write(c, "note", &id, &record, &clips)?;
+            if let Some(image) = n["image"].as_object() {
+                let data: Vec<u8> = c
+                    .query_row(
+                        "SELECT data FROM sync_conflict_clips WHERE conflict_id=? AND note_id=?",
+                        params![conflict, n["id"].as_str()],
+                        |r| r.get(0),
+                    )
+                    .context("The saved clip is missing")?;
+                let sha = crate::db::required(&n["image"], "sha256")?;
+                records::write(
+                    c,
+                    "image",
+                    &id,
+                    image,
+                    &HashMap::from([(sha.to_owned(), data)]),
+                )?;
+            }
         }
     }
     Ok(Some(ref_id))

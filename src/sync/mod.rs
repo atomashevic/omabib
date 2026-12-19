@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sync_base(kind TEXT NOT NULL, key TEXT NOT NULL, data
 CREATE TABLE IF NOT EXISTS sync_batches(seq INTEGER PRIMARY KEY, body BLOB NOT NULL);\
 CREATE TABLE IF NOT EXISTS sync_uploads(path TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL);\
 CREATE TABLE IF NOT EXISTS sync_conflicts(id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT, summary TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL);\
+CREATE TABLE IF NOT EXISTS sync_conflict_clips(conflict_id TEXT NOT NULL REFERENCES sync_conflicts(id) ON DELETE CASCADE, note_id TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(conflict_id,note_id));\
 CREATE TABLE IF NOT EXISTS sync_aliases(kind TEXT NOT NULL, key TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(kind,key));\
 CREATE TABLE IF NOT EXISTS sync_parked(id INTEGER PRIMARY KEY AUTOINCREMENT, change TEXT NOT NULL);\
 INSERT OR IGNORE INTO sync_state(key,value) VALUES('record','0');";
@@ -1077,7 +1078,6 @@ impl Sync {
             .context("This conflict was already settled")?
         };
         let detail: Value = serde_json::from_str(&detail)?;
-        let mut ref_id = Value::Null;
         match (kind.as_str(), action) {
             (_, "dismiss") | ("note_copy", "keep_both") => {}
             ("note_copy", "keep_other") | ("note_copy", "keep_this") => {
@@ -1099,10 +1099,18 @@ impl Sync {
                 }
             }
             ("deleted", "restore") => {
-                let w = lib.writer.lock().unwrap();
-                ref_id = json!(apply::restore(&w, &detail)?);
+                let mut w = lib.writer.lock().unwrap();
+                let tx = w.transaction()?;
+                let ref_id = apply::restore(&tx, id, &detail)?;
+                ensure!(
+                    tx.execute("DELETE FROM sync_conflicts WHERE id=?", [id])? == 1,
+                    "This conflict was already settled"
+                );
+                tx.commit()?;
                 drop(w);
                 let _ = lib.load_vocabulary();
+                self.nudge();
+                return Ok(json!({"id":id,"resolved":true,"ref_id":ref_id}));
             }
             _ => bail!("Unknown choice {action}"),
         }
@@ -1111,7 +1119,7 @@ impl Sync {
             .unwrap()
             .execute("DELETE FROM sync_conflicts WHERE id=?", [id])?;
         self.nudge();
-        Ok(json!({"id":id,"resolved":true,"ref_id":ref_id}))
+        Ok(json!({"id":id,"resolved":true,"ref_id":null}))
     }
 
     /// Downloads every PDF that is only in the storage.
