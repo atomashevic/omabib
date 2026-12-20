@@ -57,7 +57,8 @@ def main():
             for source in (package / 'lib').iterdir():
                 assert digest(source) == digest(app / 'lib' / source.name)
             entry = (home / '.local/share/applications/omabib.desktop').read_text()
-            assert f'Exec={home}/.local/bin/omabib-desktop\n' in entry
+            assert f'Exec="{home}/.local/bin/omabib-desktop" %F\n' in entry
+            assert 'MimeType=application/pdf;' in entry
             handler = (home / '.local/share/applications/io.github.atomashevic.omabib-url.desktop').read_text()
             assert f'Exec="{home}/.local/bin/omabib" open %u\n' in handler
             assert 'MimeType=x-scheme-handler/omabib;' in handler

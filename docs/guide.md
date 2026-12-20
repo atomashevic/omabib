@@ -170,7 +170,7 @@ Dragging across words, or double-clicking one, selects them. **Ctrl+C** copies t
 
 Right-click a selection for **Copy**, **Copy as Markdown** (a block quote that cites its page as `[@citekey, p. 4]`, ready for Pandoc), **Highlight** in any of the five colors, **Add to chat as quote**, and **Add a note about this**, which opens a page note that starts with the quote. Right-click a highlight for the same, plus its color, a comment and **Delete highlight**; a click on it opens its color and comment. Right-click bare page for a page note, a clip or the highlighter. The **Highlights** tab in the side pane lists the PDF's highlights in reading order with their comments; click one to go to it.
 
-The colors are only colors. A highlight is kept in the library and is not written into the PDF. It is drawn only while the open file is the one it was taken from.
+Highlights added, edited or deleted by an agent or another computer appear in the open reader as soon as the change reaches your library. The colors are only colors. A highlight is kept in the library and is not written into the PDF. It is drawn only while the open file is the one it was taken from.
 
 Links inside the paper jump to their page, and web links open in your browser. **Open PDF in another app** in **⋯** hands the file to your system's PDF viewer.
 
@@ -207,6 +207,8 @@ Notes are Markdown, previewed as you write. Every block shows rendered except th
 Math is written as `$…$` or `\(…\)` inline and `$$…$$` or `\[…\]` on its own line. `$5 and $10` stays text, and `\$` is a literal dollar sign. Fenced code blocks show their language.
 
 Each note belongs either to a project or to the paper in general, and can carry labels and evidence (such as "p. 7"). Note cards have edit and delete buttons; deleting a note asks first and shows its project and opening words. It removes that note and its clip, and keeps the paper and its other notes.
+
+Click a page reference such as **p. 7**, **pp. 7-9** or **page 12** in a saved note to open that page in the reader. A range opens at its first page. You can also click the evidence label when it includes a page number.
 
 ## Clipping figures, tables and equations
 
@@ -411,7 +413,7 @@ For agents:
 - Within a project, metadata is searched everywhere, but note bodies only from that project and general notes, unless `include_other_projects` is set.
 - Fetching a reference leaves out notes and attachments unless asked. `get_references` fetches up to 25 at once, in order.
 - `project_context` returns up to 8,000 characters and a cursor for more.
-- Omabib never runs a language model itself and never indexes PDF text. It returns paths; reading the paper is up to the agent.
+- Agents can read numbered pages of an attached local PDF with `get_pdf_text`. Omabib extracts the requested pages on demand without indexing them. Scans may return empty text.
 - The MCP server handles up to eight calls at once, plus eight queued; beyond that, calls get a retryable busy error. Responses can arrive out of order.
 - Deleting a reference or a note goes through a preview first (`delete_reference_preview`, `delete_note_preview`), and the deletion must match it.
 - Text highlights are listed with `list_highlights` (one reference, or the whole library). `add_highlight` saves a highlight, yellow unless `color` says otherwise, `update_highlight` changes its color or comment, and `delete_highlight` removes it. A replaced PDF is marked stale. They are not part of `get_reference`.

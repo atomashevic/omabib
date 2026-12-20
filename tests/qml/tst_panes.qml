@@ -749,7 +749,7 @@ Rectangle {
         }
         function test_3b_markdown_note_card() {
             var r = JSON.parse(JSON.stringify(Fixture.ref))
-            r.notes = [{id: "n3", body: "## Result\n\nEnergy $E = mc^2$ holds, but $\\oops$ fails and **bold** stays.\n\n$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$\n\n```python\nprint('ok') if a < b else None\n```\n\n- one\n- two", project_id: null, project_name: null, labels: ["math"], evidence: "", provenance: "human", revision: 1, created_at: "2026-09-15T07:00:00Z", updated_at: "2026-09-15T07:00:00Z", image: null}]
+            r.notes = [{id: "n3", body: "## Result\n\nEnergy $E = mc^2$ holds, but $\\oops$ fails and **bold** stays. See p. 7.\n\n$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$\n\n```python\nprint('ok') if a < b else None\n```\n\n- one\n- two", project_id: null, project_name: null, labels: ["math"], evidence: "PDF p. 3", provenance: "human", revision: 1, created_at: "2026-09-15T07:00:00Z", updated_at: "2026-09-15T07:00:00Z", image: null}]
             app.mathRequested = []
             app.mathCache = mathFixture()
             app.selected = r
@@ -757,6 +757,11 @@ Rectangle {
             wait(100)
             var body = find(detail, "noteBody")
             verify(body, "note body renders")
+            verify(body.text.indexOf("omabib-page:7") >= 0, body.text)
+            body.linkActivated("omabib-page:7")
+            verify(app.calls.indexOf("openChatLink:omabib-page:7") >= 0)
+            mouseClick(find(detail, "noteEvidence"))
+            verify(app.calls.indexOf("openChatLink:omabib-page:3") >= 0)
             verify(body.text.indexOf("inline.svg") >= 0 && body.text.indexOf("display.svg") >= 0, body.text)
             verify(body.text.indexOf("&lt; b") >= 0, "code is escaped")
             var plain = body.getText(0, body.length)
@@ -1145,6 +1150,8 @@ Rectangle {
                 verify(near(table.rects[0][0], 72) && near(table.rects[0][2], 221))
                 verify(near(table.rects[0][1], 129) && near(table.rects[0][3], 145))
                 compare(reader.selection, null)
+                verify(reader.highlightInk("yellow", false).a < 0.3)
+                compare(reader.highlightInk("yellow", true).a, 1)
                 compare(reader.highlightColor, "green")
                 var sent = app.rpcLog.filter(function (c) { return c.method === "add_highlight" })
                 compare(sent[0].params.color, "green")

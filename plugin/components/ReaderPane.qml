@@ -397,7 +397,7 @@ FocusScope {
     function highlightInk(name, solid) {
         var hex = { yellow: "#f5d90a", red: "#e5484d", green: "#30a46c", purple: "#8e4ec6", blue: "#3b82f6" }
         var c = Qt.color(hex[name] || hex.yellow)
-        return solid ? c : Qt.rgba(c.r, c.g, c.b, 0.45)
+        return solid ? c : Qt.rgba(c.r, c.g, c.b, 0.23)
     }
     function paintHighlight(row) {
         return {
@@ -413,12 +413,27 @@ FocusScope {
         if (highlight) loadHighlights()
         else destination = null
     }
+    // Coalesce a burst of agent edits into one read of the current attachment.
+    Timer { id: highlightRefresh; interval: 90; onTriggered: root.loadHighlights() }
+    function scheduleHighlightRefresh(event) {
+        if (doc && (event.reload || (event.ref_id === doc.ref_id && event.attachment_id === doc.attachment_id)))
+            highlightRefresh.restart()
+    }
     function loadHighlights() {
         if (!doc || !doc.ref_id || !doc.attachment_id) return
         var epoch = ++highlightEpoch, key = doc.doc_id
         app.rpc("pdf_highlights", { ref_id: doc.ref_id, attachment_id: doc.attachment_id }, function (r) {
             if (epoch !== root.highlightEpoch || !root.doc || root.doc.doc_id !== key) return
             root.highlights = r.highlights || []
+            if (highlightPopover.opened && highlightPopover.mark) {
+                var current = root.highlights.find(function (h) { return h.id === highlightPopover.mark.id })
+                highlightPopover.mark = current || null
+                if (!current) highlightPopover.close()
+                else if (commentField.text === highlightPopover.heldComment) {
+                    highlightPopover.heldComment = current.comment || ""
+                    commentField.text = highlightPopover.heldComment
+                }
+            }
             var target = root.destination
             root.destination = null
             if (!target || !target.highlight) return
@@ -437,17 +452,17 @@ FocusScope {
         if (!rects.length || !quote) return
         var key = doc.doc_id
         highlightColor = color
-        highlightEpoch++
         selection = null
         app.rpc("add_highlight", {
             ref_id: doc.ref_id, attachment_id: doc.attachment_id,
             page: page, rects: rects, quote: quote, color: color
         }, function (row) {
             if (!root.doc || root.doc.doc_id !== key || !row || !row.id) return
-            root.highlights = root.highlights.concat([root.paintHighlight(row)])
+            root.applyHighlight(row)
         })
     }
     function applyHighlight(row) {
+        if (!doc || row.ref_id !== doc.ref_id || row.attachment_id !== doc.attachment_id) return
         var painted = paintHighlight(row), next = [], found = false
         for (var i = 0; i < highlights.length; i++) {
             if (highlights[i].id === painted.id) { next.push(painted); found = true }
@@ -474,8 +489,9 @@ FocusScope {
     }
     function removeHighlight(mark) {
         if (!mark) return
+        var key = doc.doc_id
         app.rpc("delete_highlight", { id: mark.id }, function (row) {
-            if (!row || row.deleted !== true) return
+            if (!root.doc || root.doc.doc_id !== key || !row || row.deleted !== true) return
             root.highlights = root.highlights.filter(function (h) { return h.id !== mark.id })
             highlightPopover.close()
         })

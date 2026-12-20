@@ -103,6 +103,9 @@ Item {
     property int sequence: 0
     property int searchSequence: 0
     property var pending: ({})
+    property var rpcQueue: []
+    property int rpcInFlight: 0
+    property int activeSearch: -1
     property int pendingSearch: -1
     property string editToken: ""
     property var nextCursor: null
@@ -447,6 +450,14 @@ Item {
         var payload = {}
         try { payload = JSON.parse(payloadJson || "{}") } catch (e) {}
         var linked=(payload.action==="pdf" || payload.action==="ref") && payload.ref_id
+        if(payload.action==="import_pdfs") {
+            opened=true
+            if(!socket.connected)socket.connected=true
+            else if(!statusLoaded)refresh()
+            importPdfs(payload.paths)
+            if(editorDialog.visible || composer)flash("Finish editing to import the PDF.")
+            return
+        }
         if(editorDialog.opened && !linked) { activeEditor().forceActiveFocus(); return }
         if(payload.socket_path && payload.socket_path!==serviceSocket){saveTabs();resetOverview();overviewCache=({});socket.connected=false;serviceSocket=payload.socket_path;applyTabs();Qt.callLater(function(){socket.connected=true})}
         if(linked) {
@@ -1088,12 +1099,34 @@ Item {
     function rpc(method, params, callback, onError) {
         if (!socket.connected) { error = "Omabib service is unavailable. Start it with systemctl --user start omabib."; return -1 }
         var id = ++sequence
-        if(method==="search"){if(pendingSearch!==-1)delete pending[pendingSearch];pendingSearch=id}
+        if(method==="search"){
+            // The service omits replies for superseded searches. Let one finish
+            // and keep only the newest unsent query so no slot is lost.
+            if(pendingSearch!==activeSearch && pendingSearch!==-1){
+                rpcQueue=rpcQueue.filter(function(req){return req.id!==pendingSearch})
+                delete pending[pendingSearch]
+                delete rpcErrors[pendingSearch]
+            }
+            pendingSearch=id
+        }
         pending[id] = callback || function() {}
         if(onError)rpcErrors[id]=onError
-        socket.write(JSON.stringify({v:1,id:id,method:method,params:params}) + "\n")
-        socket.flush()
+        rpcQueue.push({id:id,search:method==="search",line:JSON.stringify({v:1,id:id,method:method,params:params})+"\n"})
+        drainRequests()
         return id
+    }
+    function drainRequests() {
+        // Leave headroom below the service limit of eight per connection.
+        while(socket.connected && rpcInFlight<6 && rpcQueue.length){
+            var i=0
+            if(activeSearch!==-1 && rpcQueue[0].search)i++
+            if(i>=rpcQueue.length)return
+            var req=rpcQueue.splice(i,1)[0]
+            if(req.search)activeSearch=req.id
+            rpcInFlight++
+            socket.write(req.line)
+            socket.flush()
+        }
     }
     function refresh() {
         // Opening Omabib is a good moment to pick up other computers' changes.
@@ -1386,7 +1419,7 @@ Item {
         if(status.state==="idle"&&status.message&&was.state==="syncing"&&!syncDialog.opened)flash(status.message)
     }
     function onLibraryChanged(m) {
-        if(m.reload)paperCache={}
+        if(m.reload){paperCache={};if(readerPane)readerPane.scheduleHighlightRefresh(m)}
         for(var i=0;i<(m.refs||[]).length;i++)delete paperCache[m.refs[i]]
         libraryRefresh.restart()
     }
@@ -1488,10 +1521,13 @@ Item {
     function importPdfs(paths) {
         if(!paths.length)return
         pdfQueue=pdfQueue.concat(paths)
-        if(!pdfImport)nextPdfImport()
     }
+    // A file can arrive before the service connects or during another preview.
+    readonly property bool pdfImportReady: pdfQueue.length>0 && opened && socket.connected
+        && !pdfImport && !previewDialog.visible && !editorDialog.visible && !composer
+    onPdfImportReadyChanged: if(pdfImportReady)Qt.callLater(nextPdfImport)
     function nextPdfImport() {
-        if(!pdfQueue.length){pdfImport=null;return}
+        if(!pdfImportReady)return
         var path=pdfQueue[0]
         pdfQueue=pdfQueue.slice(1)
         editToken="ui-"+Date.now()+"-"+Math.random().toString(36).slice(2)
@@ -1532,7 +1568,6 @@ Item {
         if(!pdfImport)return
         pdfImport=null
         pendingImport=null
-        if(pdfQueue.length)Qt.callLater(nextPdfImport)
     }
     function openBibPicker() {
         settingsDialog.close()
@@ -2099,7 +2134,7 @@ Item {
         function importZotero(): void { root.importZotero() }
         function setZoteroOption(key: string, value: string): void { root.setZoteroOption(key, value === "true" ? true : value === "false" ? false : value) }
         function loadOverview(): void { root.selectTab("ai") }
-        function state(): string { return JSON.stringify({opened:root.opened,window_focused:window.active,composer:root.composer?{kind:root.composer.note?"edit":root.composer.clip&&root.composer.clip.rect_pt?"clip":"note",page:root.composer.clip?root.composer.clip.page:null,saving:root.composerSaving,error:root.composerError}:null,note_target_id:root.noteTargetId,note_evidence:evidence?evidence.text:"",note_scope:noteScope?noteScope.currentIndex:0,editor_focused:!!root.activeEditor()&&root.activeEditor().activeFocus,expanded:root.expanded,query:query.text,project_id:root.projectId,project_name:root.projectName,project_select_index:root.projectSelectIndex(),assign_open:projectDialog.opened,delete_open:deleteDialog.opened,delete_preview:root.deletePreview?root.deletePreview.citekey:null,note_delete_open:noteDeleteDialog.opened,note_delete_preview:root.noteDeletePreview?root.noteDeletePreview.id:null,assign_enabled:root.selected!==null&&root.projects.length>0,detail_tab:root.detailTab,tabs:root.paperTabs.map(function(t){return t.citekey}),tab_views:root.paperTabs.map(function(t){return t.view||"info"}),active_tab:root.activeTab,pdf:root.inPdfTab?{status:readerPane.status,page:readerPane.currentPage,highlight:readerPane.focusMark,pages:readerPane.doc?readerPane.doc.page_count:0,zoom:readerPane.zoom,zoom_mode:readerPane.zoomMode,tool:readerPane.tool,rendered:Object.keys(readerPane.renders).length,clips:readerPane.clips.length,message:readerPane.message}:null,tabs_restored:root.tabsRestored,settings_open:settingsDialog.opened,sync:{open:syncDialog.opened,configured:!!root.syncStatus.configured,connected:!!root.syncStatus.connected,state:root.syncStatus.state||null,pending:root.syncStatus.pending||0,conflicts:root.syncStatus.conflicts||0,found:root.syncFound?root.syncFound.exists:null,working:root.syncWorking,error:root.syncError},pdf_colors:root.settings.pdf_colors,chat:root.activeChatId&&root.chats[root.activeChatId]?{id:root.activeChatId,agent:root.chats[root.activeChatId].chat.agent,status:root.chats[root.activeChatId].status,busy:root.chats[root.activeChatId].busy,events:root.chats[root.activeChatId].events.length,kinds:root.chats[root.activeChatId].events.map(function(e){return e.kind}),draft_chars:root.chatDraft.length,sending:root.chatSending,error:root.chatError,model:root.chats[root.activeChatId].chat.model||null,effort:root.chats[root.activeChatId].chat.effort||null,steps_shown:root.chatStepsShown,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null}:{id:null,agent:root.chatAgent,model:root.settings[root.chatAgent+"_model"]||null,effort:root.settings[root.chatAgent+"_effort"]||null,steps_shown:root.chatStepsShown,sending:root.chatSending,error:root.chatError,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null},ai_cli:root.settings.ai_cli,ai_desktop:root.settings.ai_desktop,attention_view:root.attentionView,overflow_open:overflowMenu.opened,project_menu_open:projectMenu.opened,overview_visible:root.detailTab==="ai"&&root.overviewState==="ready"&&!!root.selected&&root.overviewRefId===root.selected.id,overview_state:root.overviewState,overview_busy:root.overviewBusy,overview_ref_id:root.overviewRefId,overview_chars:root.overviewBody.length,browse_sort:root.browseSort,results:root.hits.map(function(h){return h.citekey}),result_index:results.currentIndex,selected:root.selected?root.selected.id:null,error:root.error,notice:root.notice,editor_open:editorDialog.opened,commands_open:commandDialog.opened,file_picker_open:bibFileDialog.visible,action_digits:root.actionDigits,metadata_open:metadataDialog.opened,import_preview_open:previewDialog.opened,library_empty:root.libraryEmpty,zotero:root.zotero?{found:!!root.zotero.found,running:!!root.zotero.running}:null,zotero_open:zoteroDialog.opened,zotero_importing:root.zoteroImporting,zotero_progress:root.zoteroProgress,zotero_result:root.zoteroResult,zotero_error:root.zoteroError,pdf_import:root.pdfImport?{name:root.pdfImport.name,busy:root.pdfImport.busy,choice:root.pdfImport.choice,candidates:root.pdfImport.result?root.pdfImport.result.candidates.length:0,error:root.pdfImport.error}:null,pdf_queue:root.pdfQueue.length,metadata_busy:root.metadataBusy,metadata_candidates:root.metadataLookup?root.metadataLookup.candidates.length:0,pdf_busy:root.pdfBusy,sync_busy:root.syncWorking,picker_kind:root.pickerKind,picker_path:filePath?filePath.text:"",picker_matches:bibFileDialog.item?bibFileDialog.item.matches.map(function(m){return m.name}):[],picker_index:fileList?fileList.currentIndex:-1,picker_focused:!!filePath&&filePath.activeFocus,picker_chosen:bibFileDialog.item?bibFileDialog.item.lastChosen:"",edit_kind:root.editKind,query_focused:query.activeFocus,response_ms:root.responseMs,paint_ms:root.lastPaintMs,open_ms:root.openMs,search_pending:root.searchPending,paint_pending:root.paintPending,open_pending:root.openPending}) }
+        function state(): string { return JSON.stringify({opened:root.opened,window_focused:window.active,composer:root.composer?{kind:root.composer.note?"edit":root.composer.clip&&root.composer.clip.rect_pt?"clip":"note",page:root.composer.clip?root.composer.clip.page:null,saving:root.composerSaving,error:root.composerError}:null,note_target_id:root.noteTargetId,note_evidence:evidence?evidence.text:"",note_scope:noteScope?noteScope.currentIndex:0,editor_focused:!!root.activeEditor()&&root.activeEditor().activeFocus,expanded:root.expanded,query:query.text,project_id:root.projectId,project_name:root.projectName,project_select_index:root.projectSelectIndex(),assign_open:projectDialog.opened,delete_open:deleteDialog.opened,delete_preview:root.deletePreview?root.deletePreview.citekey:null,note_delete_open:noteDeleteDialog.opened,note_delete_preview:root.noteDeletePreview?root.noteDeletePreview.id:null,assign_enabled:root.selected!==null&&root.projects.length>0,detail_tab:root.detailTab,tabs:root.paperTabs.map(function(t){return t.citekey}),tab_views:root.paperTabs.map(function(t){return t.view||"info"}),active_tab:root.activeTab,pdf:root.inPdfTab?{status:readerPane.status,page:readerPane.currentPage,highlight:readerPane.focusMark,highlight_count:readerPane.highlights.length,pages:readerPane.doc?readerPane.doc.page_count:0,zoom:readerPane.zoom,zoom_mode:readerPane.zoomMode,tool:readerPane.tool,rendered:Object.keys(readerPane.renders).length,clips:readerPane.clips.length,message:readerPane.message}:null,tabs_restored:root.tabsRestored,settings_open:settingsDialog.opened,sync:{open:syncDialog.opened,configured:!!root.syncStatus.configured,connected:!!root.syncStatus.connected,state:root.syncStatus.state||null,pending:root.syncStatus.pending||0,conflicts:root.syncStatus.conflicts||0,found:root.syncFound?root.syncFound.exists:null,working:root.syncWorking,error:root.syncError},pdf_colors:root.settings.pdf_colors,chat:root.activeChatId&&root.chats[root.activeChatId]?{id:root.activeChatId,agent:root.chats[root.activeChatId].chat.agent,status:root.chats[root.activeChatId].status,busy:root.chats[root.activeChatId].busy,events:root.chats[root.activeChatId].events.length,kinds:root.chats[root.activeChatId].events.map(function(e){return e.kind}),draft_chars:root.chatDraft.length,sending:root.chatSending,error:root.chatError,model:root.chats[root.activeChatId].chat.model||null,effort:root.chats[root.activeChatId].chat.effort||null,steps_shown:root.chatStepsShown,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null}:{id:null,agent:root.chatAgent,model:root.settings[root.chatAgent+"_model"]||null,effort:root.settings[root.chatAgent+"_effort"]||null,steps_shown:root.chatStepsShown,sending:root.chatSending,error:root.chatError,attachment:root.chatAttachment?(root.chatAttachment.clip?"clip":"selection"):null},ai_cli:root.settings.ai_cli,ai_desktop:root.settings.ai_desktop,attention_view:root.attentionView,overflow_open:overflowMenu.opened,project_menu_open:projectMenu.opened,overview_visible:root.detailTab==="ai"&&root.overviewState==="ready"&&!!root.selected&&root.overviewRefId===root.selected.id,overview_state:root.overviewState,overview_busy:root.overviewBusy,overview_ref_id:root.overviewRefId,overview_chars:root.overviewBody.length,browse_sort:root.browseSort,results:root.hits.map(function(h){return h.citekey}),result_index:results.currentIndex,selected:root.selected?root.selected.id:null,error:root.error,notice:root.notice,editor_open:editorDialog.opened,commands_open:commandDialog.opened,file_picker_open:bibFileDialog.visible,action_digits:root.actionDigits,metadata_open:metadataDialog.opened,import_preview_open:previewDialog.opened,library_empty:root.libraryEmpty,zotero:root.zotero?{found:!!root.zotero.found,running:!!root.zotero.running}:null,zotero_open:zoteroDialog.opened,zotero_importing:root.zoteroImporting,zotero_progress:root.zoteroProgress,zotero_result:root.zoteroResult,zotero_error:root.zoteroError,pdf_import:root.pdfImport?{name:root.pdfImport.name,busy:root.pdfImport.busy,choice:root.pdfImport.choice,candidates:root.pdfImport.result?root.pdfImport.result.candidates.length:0,error:root.pdfImport.error}:null,pdf_queue:root.pdfQueue.length,metadata_busy:root.metadataBusy,metadata_candidates:root.metadataLookup?root.metadataLookup.candidates.length:0,pdf_busy:root.pdfBusy,sync_busy:root.syncWorking,picker_kind:root.pickerKind,picker_path:filePath?filePath.text:"",picker_matches:bibFileDialog.item?bibFileDialog.item.matches.map(function(m){return m.name}):[],picker_index:fileList?fileList.currentIndex:-1,picker_focused:!!filePath&&filePath.activeFocus,picker_chosen:bibFileDialog.item?bibFileDialog.item.lastChosen:"",edit_kind:root.editKind,query_focused:query.activeFocus,response_ms:root.responseMs,paint_ms:root.lastPaintMs,open_ms:root.openMs,search_pending:root.searchPending,paint_pending:root.paintPending,open_pending:root.openPending}) }
     }
     Timer { id: noticeTimer; interval: 2500; onTriggered: root.notice="" }
     // Changes from other computers refresh the list and open papers, gently.
@@ -2133,7 +2168,7 @@ Item {
         connected: true
         onConnectedChanged: {
             if(connected){root.error="";root.connectionEpoch++;Qt.callLater(root.flushMath);Qt.callLater(root.subscribeChats);if(root.opened)root.refresh()}
-            else {root.vaultBusy=false;for(var id in root.mathRequests)root.mathQueue=root.mathQueue.concat(root.mathRequests[id]);root.mathRequests=({});root.pending=({});root.rpcErrors=({});root.noteSaving=false;root.metadataBusy=false;root.pdfBusy=false;root.chatSubscribed=false;root.chatSending=false;root.error="Library service disconnected. Reconnecting…"}
+            else {root.vaultBusy=false;for(var id in root.mathRequests)root.mathQueue=root.mathQueue.concat(root.mathRequests[id]);root.mathRequests=({});root.pending=({});root.rpcErrors=({});root.rpcQueue=[];root.rpcInFlight=0;root.activeSearch=-1;root.pendingSearch=-1;root.noteSaving=false;root.metadataBusy=false;root.pdfBusy=false;root.chatSubscribed=false;root.chatSending=false;root.error="Library service disconnected. Reconnecting…"}
         }
         parser: SplitParser {
             onRead: data => {
@@ -2141,10 +2176,18 @@ Item {
                     var message=JSON.parse(data)
                     if(message.event==="chat"){root.onChatMessage(message);return}
                     if(message.event==="sync"){root.onSyncEvent(message.status);return}
+                    if(message.event==="highlights"){if(readerPane)readerPane.scheduleHighlightRefresh(message);return}
                     if(message.event==="library"){root.onLibraryChanged(message);return}
                     if(message.event==="zotero"){if(root.zoteroImporting)root.zoteroProgress=message.progress;return}
                     var callback=root.pending[message.id]
                     delete root.pending[message.id]
+                    if(callback){
+                        root.rpcInFlight--
+                        var stale=message.id===root.activeSearch && message.id!==root.pendingSearch
+                        if(message.id===root.activeSearch)root.activeSearch=-1
+                        root.drainRequests()
+                        if(stale){delete root.rpcErrors[message.id];return}
+                    }
                     if(message.id===root.metadataRequest)root.metadataBusy=false
                     if(message.id===root.pdfRequest)root.pdfBusy=false
                     if(message.id===root.noteSaveRequest)root.noteSaving=false

@@ -23,6 +23,7 @@ launches hand their request to the running copy:
 omabib-desktop --toggle            # show and focus, or hide when focused (Omarchy: Super+Alt+B)
 omabib-desktop --add               # the add box
 omabib-desktop --query "polarization"
+omabib-desktop "First paper.pdf" second.pdf  # review PDFs for import, one at a time
 omabib-desktop --pdf REF_ID        # a PDF reader tab
 omabib-desktop --pdf REF_ID --page 4 --highlight HIGHLIGHT_ID
 omabib-desktop --ref REF_ID        # paper details

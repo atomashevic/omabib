@@ -102,6 +102,8 @@ Highlights are text on a PDF page. They belong to the library, not to a project,
 
 `list_highlights` returns `highlights` and `next_cursor` (`null` on the last page). Each item has `id`, `ref_id`, `citekey`, `attachment_id`, `page`, `quote`, `color`, `comment`, `created_at`, `updated_at`, and `stale`. Newest `updated_at` comes first, then `id` descending. `stale` is true when that attachment's fingerprint is missing or no longer matches the PDF the boxes were taken from; the row stays. Quote and comment are capped at 8 KiB. The color names are only colors.
 
+Windows subscribed with `chat_subscribe` receive `{"v":1,"event":"highlights","ref_id":"…","attachment_id":"…"}` after a local highlight change. A synced batch can send `{"v":1,"event":"highlights","reload":true}`. Reload `pdf_highlights` for the matching attachment or the active PDF on reload.
+
 `add_highlight` and `update_highlight` return the stored highlight, including `rects` and `source_sha256`. `delete_highlight` returns `id` and `deleted: true`. All four are `omabib call` operations and MCP tools. `delete_highlight` is marked destructive, as `delete_note` is.
 
 ## Export and backup
@@ -128,13 +130,14 @@ For large exports, redirect CLI output to a file rather than loading it into an 
 | `sync_download_all` | Downloads every PDF represented locally only by a sync placeholder. Returns downloaded count and failures. |
 | `sync_disconnect` | Disconnects storage and retains local sync history. Edits remain queued locally until the user resumes the same library with `merge` or starts another sync configuration. |
 | `sync_nudge` | Requests a background cycle and returns status; used when the window opens. |
+| `get_pdf_text` | Read a local PDF by `ref_id` (UUID or citekey), optionally `attachment_id`. Supply a 1-based `start_page` (default 1) and `limit` (1 to 20 pages, default 5). Returns `ref_id`, `attachment_id`, `page_count`, `pages` with `page` and `text`, and `next_page` (null at the end). Additional pages stop at 48,000 bytes of text. The first page is always complete. No downloads or OCR. |
 | `get_pdf` | `ref_id`; optional `download` (default true). Returns a locally readable `path` to a PDF: an existing attachment (`source:"local"`), one downloaded and checksum-verified from configured sync storage (`"cloud"`), or (unless `download:false`) a freshly downloaded open-access copy from the reference, arXiv, OpenAlex, or Semantic Scholar (`"downloaded"`). Returns a path, never PDF text. |
 | `add_pdf` | Required `ref_id` (UUID or citation key), absolute `path`; optional `idempotency_key`. Returns the stable attachment `id`, reference ID and path. |
 | `pull_pdf` | Either `attachment_id` to download and verify its file from configured sync storage, or `ref_id` and HTTPS `url` for a download. Optional `idempotency_key` for URL attachment writes. Returns attachment ID/path. |
 | `remove_pdf` | Required `attachment_id`, optional `idempotency_key`. Unlinks only; `file_deleted` is false. |
 | `get_attachment` | CLI-only lookup by attachment `id`. |
 
-`add_pdf`, `pull_pdf`, `remove_pdf` and `get_pdf` are also MCP tools. Use `get_reference` with `include_attachments:true` to discover attachment IDs, or its always-present `pdf_path` when only a path is needed. Managed PDFs are stored locally as `pdfs/<citekey>.pdf`, with a short content-hash suffix only on a genuine name collision. Sync stores readable names under `Omabib/pdfs/`; attachment metadata carries the checksum and remote name. A pull preserves the attachment UUID and verifies the downloaded PDF against its SHA-256.
+`add_pdf`, `pull_pdf`, `remove_pdf`, `get_pdf` and `get_pdf_text` are also MCP tools. Use `get_reference` with `include_attachments:true` to discover attachment IDs, or its always-present `pdf_path` when only a path is needed. Managed PDFs are stored locally as `pdfs/<citekey>.pdf`, with a short content-hash suffix only on a genuine name collision. Sync stores readable names under `Omabib/pdfs/`; attachment metadata carries the checksum and remote name. A pull preserves the attachment UUID and verifies the downloaded PDF against its SHA-256.
 
 The live SQLite database is never copied to sync storage. Each device writes immutable change batches and its own manifest. Records merge by per-field hybrid logical clocks; conflicting note bodies retain a second note for review, delete/edit conflicts can be restored, duplicate DOIs remain separate and are flagged, citekey collisions receive deterministic suffixes, and same-name projects converge through aliases. Chats and note revision history remain local.
 

@@ -1,6 +1,7 @@
 // omabib-desktop: Omabib's UI as a standalone app.
 //
 //   omabib-desktop [--toggle] [--add | --query TEXT | --pdf REF_ID] [--background]
+//   omabib-desktop FILE.pdf [FILE.pdf ...]
 //   omabib-desktop ipc FUNCTION [ARG...]
 //   omabib-desktop screenshot FILE
 //   omabib-desktop --quit
@@ -25,6 +26,7 @@
 #include <QWindow>
 #include <QtQml/qqmlextensionplugin.h>
 #include <cstdio>
+#include <cstdlib>
 #include <unistd.h>
 
 Q_IMPORT_QML_PLUGIN(QuickshellPlugin)
@@ -51,7 +53,7 @@ static Request parseRequest(const QStringList &arguments) {
         {"background", "Start without showing the window."},
         {"quit", "Stop the running copy."},
     });
-    parser.addPositionalArgument("command", "ipc FUNCTION [ARG...] or screenshot FILE", "[command]");
+    parser.addPositionalArgument("command", "PDF files to import, ipc FUNCTION [ARG...] or screenshot FILE", "[command or PDF...]");
     parser.process(arguments);
 
     Request request;
@@ -68,10 +70,22 @@ static Request parseRequest(const QStringList &arguments) {
         request.message = {{"cmd", "ipc"}, {"target", "omabib"}, {"function", positional.at(1)}, {"args", args}};
     } else if (positional.value(0) == "screenshot" && positional.size() == 2) {
         request.message = {{"cmd", "screenshot"}, {"path", QFileInfo(positional.at(1)).absoluteFilePath()}};
-    } else if (!positional.isEmpty()) {
-        parser.showHelp(2);
     } else {
         QJsonObject payload;
+        if (!positional.isEmpty()) {
+            if (!parser.optionNames().isEmpty()) parser.showHelp(2);
+            QJsonArray paths;
+            for (const QString &arg : positional) {
+                const QUrl url(arg);
+                const QFileInfo file(url.isLocalFile() ? url.toLocalFile() : arg);
+                if (!file.isFile() || file.suffix().compare("pdf", Qt::CaseInsensitive) != 0) {
+                    fprintf(stderr, "Expected a local PDF file: %s\n", qPrintable(arg));
+                    std::exit(2);
+                }
+                paths.append(file.absoluteFilePath());
+            }
+            payload = {{"action", "import_pdfs"}, {"paths", paths}};
+        }
         if (parser.isSet("add")) payload["action"] = "add";
         if (parser.isSet("query")) payload["query"] = parser.value("query");
         if (parser.isSet("pdf")) payload = {{"action", "pdf"}, {"ref_id", parser.value("pdf")}};

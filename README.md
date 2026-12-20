@@ -104,7 +104,7 @@ Google Drive, Dropbox, OneDrive or a folder you already sync. Edits merge, PDFs 
 
 ## Get started
 
-1. **Add a paper.** Click **Add** and paste a DOI, an arXiv ID, a link to the paper, or a BibTeX entry, or paste one straight into the search box and press <kbd>Enter</kbd>. Omabib fills in the details, finds the abstract, and downloads an open-access PDF when there is one. If you already have the PDF, click **Add PDF** or drop it on the window: Omabib reads the DOI, arXiv ID, ISBN or title printed in it and looks the paper up.
+1. **Add a paper.** Click **Add** and paste a DOI, an arXiv ID, a link to the paper, or a BibTeX entry, or paste one straight into the search box and press <kbd>Enter</kbd>. Omabib fills in the details, finds the abstract, and downloads an open-access PDF when there is one. If you already have the PDF, click **Add PDF** or drop it on the window. On Linux you can also select one or more PDFs in your file manager and choose **Open With → Omabib**. Review each match before adding it to your library. Omabib reads the DOI, arXiv ID, ISBN or title printed in it and looks the paper up.
 2. **Bring your existing library.** Coming from Zotero? **Import from Zotero…** on the welcome page (or in **Settings**) brings over its references with their citation keys, PDFs, notes, highlights and collections, and leaves Zotero as it is. From Mendeley or any other manager, export a `.bib` file and choose **Import BibTeX file…**.
 3. **Organize.** Click **New project** in the sidebar, then **Add to project** on any paper. Each project keeps its own notes.
 

@@ -200,6 +200,41 @@ fn renders_pages_text_and_search_with_a_page_cache() {
 }
 
 #[test]
+fn local_page_text_is_numbered_bounded_and_scoped_to_the_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::open(dir.path().join("library.db")).unwrap();
+    let path = dir.path().join("paper.pdf");
+    write_pdf(&path, &[(b"BT /F1 16 Tf 72 700 Td (First line) Tj 0 -20 Td (Next line) Tj ET", 612, 792),
+                      (b"", 612, 792)], "<< >>");
+    let items = lib.call("import_bibtex", &json!({"bibtex":"@article{one,title={A}}\n@article{two,title={B}}"})).unwrap();
+    let rid = &items["items"][0]["id"];
+    let attached = lib.call("add_pdf", &json!({"ref_id":rid,"path":path})).unwrap();
+    let read = |args| lib.call("get_pdf_text", &args);
+    let first = read(json!({"ref_id":"one","limit":1})).unwrap();
+    assert_eq!(first["ref_id"], *rid);
+    assert_eq!(first["attachment_id"], attached["id"]);
+    assert_eq!(first["page_count"], 2);
+    assert_eq!(first["pages"][0]["page"], 1);
+    assert!(first["pages"][0]["text"].as_str().unwrap().contains("First line\n"));
+    assert_eq!(first["next_page"], 2);
+    let last = read(json!({"ref_id":rid,"attachment_id":attached["id"],"start_page":first["next_page"]})).unwrap();
+    assert_eq!(last["pages"], json!([{"page":2,"text":""}]));
+    assert!(last["next_page"].is_null());
+    assert!(read(json!({"ref_id":"two","attachment_id":attached["id"]})).is_err());
+    for bad in [json!({"start_page":0}),json!({"start_page":3}),json!({"limit":21}),json!({"limit":1.5})] {
+        let mut args = bad;
+        args["ref_id"] = rid.clone();
+        assert!(read(args).is_err());
+    }
+    std::fs::remove_file(path).unwrap();
+    assert!(read(json!({"ref_id":rid})).is_err());
+    let tools = omabib::mcp::tools();
+    let tool = tools.iter().find(|t| t["name"] == "get_pdf_text").unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["annotations"]["openWorldHint"], false);
+}
+
+#[test]
 fn opens_attached_pdfs_and_saves_rendered_clip_notes() {
     let dir = tempfile::tempdir().unwrap();
     let mut lib = Library::open(dir.path().join("library.db")).unwrap();

@@ -359,7 +359,7 @@ if [[ -x "$bin_dir/omabib-desktop" ]]; then
       install -m644 "$file" "$data_dir/icons/hicolor/$size/apps/${file##*/}"
     done
     while IFS= read -r line; do
-      [[ $line == Exec=* ]] && line="Exec=$bin_dir/omabib-desktop"
+      [[ $line == Exec=* ]] && line="Exec=\"$bin_dir/omabib-desktop\" %F"
       printf '%s\n' "$line"
     done < "$entry" > "$data_dir/applications/omabib.desktop"
     # Keep URL activation separate from the launcher and personal PDF openers.

@@ -397,6 +397,7 @@ impl Library {
             "sync_disconnect" => self.sync.disconnect(self),
             "pdf_open" => crate::pdf::open(self, a),
             "pdf_render" => crate::pdf::render(self, a),
+            "get_pdf_text" => crate::pdf::get_pdf_text(self, a),
             "pdf_text" => crate::pdf::text(self, a),
             "pdf_search" => crate::pdf::search(self, a),
             "pdf_highlights" => crate::highlights::for_pdf(self, a),

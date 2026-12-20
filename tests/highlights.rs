@@ -249,6 +249,15 @@ fn manifest(shared: &Path, device: &str) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+fn highlight_events(lib: &Library) -> std::sync::mpsc::Receiver<Value> {
+    let (send, receive) = std::sync::mpsc::channel();
+    lib.chats.subscribe(Box::new(move |line| {
+        let event: Value = serde_json::from_str(line).unwrap();
+        event["event"] != "highlights" || send.send(event).is_ok()
+    }));
+    receive
+}
+
 #[test]
 fn two_libraries_sync_a_highlight_and_keep_both_field_edits() {
     let shared = tempfile::tempdir().unwrap();
@@ -265,6 +274,7 @@ fn two_libraries_sync_a_highlight_and_keep_both_field_edits() {
     let b = Computer::new(shared.path());
     b.call("sync_start", json!({"mode":"join"}));
 
+    let events = highlight_events(&b.lib);
     let seq_before = a.state_i64("seq");
     let manifest_before = manifest(shared.path(), &a.device());
     let main_before = batch_files(&shared.path().join("Omabib/changes"));
@@ -285,6 +295,7 @@ fn two_libraries_sync_a_highlight_and_keep_both_field_edits() {
 
     a.sync();
     b.sync();
+    assert_eq!(events.try_recv().unwrap()["reload"], true);
     assert_eq!(a.state_i64("seq"), seq_before, "a highlight must not advance the main sequence");
     assert!(a.state_i64("ann_seq") > 0);
     let manifest_after = manifest(shared.path(), &a.device());
@@ -539,6 +550,7 @@ fn pdf_bytes_stay_untouched_by_creating_editing_and_deleting_a_highlight() {
         .as_str()
         .unwrap()
         .to_string();
+    let events = highlight_events(&lib);
     let highlight = highlights::create(
         &lib,
         &rid,
@@ -551,6 +563,12 @@ fn pdf_bytes_stay_untouched_by_creating_editing_and_deleting_a_highlight() {
     let id = highlight["id"].as_str().unwrap();
     highlights::update(&lib, id, Some("blue"), Some("a comment")).unwrap();
     highlights::delete(&lib, id).unwrap();
+    let events: Vec<_> = events.try_iter().collect();
+    assert_eq!(events.len(), 3);
+    for event in events {
+        assert_eq!(event["ref_id"], rid);
+        assert_eq!(event["attachment_id"], attachment);
+    }
     assert_eq!(std::fs::read(&pdf).unwrap(), before);
     assert_eq!(user_version(&path), 1);
 }

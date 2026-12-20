@@ -587,6 +587,59 @@ pub fn open(lib: &Library, a: &Value) -> Result<Value> {
     Ok(info)
 }
 
+/// Read only attached local files. Even get_pdf(download:false) can fetch from sync.
+pub fn get_pdf_text(lib: &Library, a: &Value) -> Result<Value> {
+    let start = a.get("start_page").unwrap_or(&json!(1)).as_u64()
+        .filter(|n| *n > 0).context("start_page must be a positive integer")?;
+    let limit = a.get("limit").unwrap_or(&json!(5)).as_u64()
+        .filter(|n| (1..=20).contains(n)).context("limit must be from 1 to 20")?;
+    let reference = lib.call("get_reference", &json!({
+        "id":required(a, "ref_id")?, "include_attachments":true
+    }))?;
+    let attachment = reference["attachments"].as_array().into_iter().flatten()
+        .find(|item| {
+            item["exists"] == true
+                && item["file_type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("pdf"))
+                && a.get("attachment_id").is_none_or(|id| id == &item["id"])
+        }).context("No matching local PDF on this reference. Use get_pdf to fetch a copy.")?;
+    let path = PathBuf::from(required(attachment, "path")?);
+    let (id, count) = lib.pdf.run(move |w| {
+        let id = w.register(&path)?;
+        let count = w.document(&id)?.page_count().map_err(to_err)?;
+        Ok((id, count as u64))
+    })?;
+    ensure!(start <= count, "start_page exceeds the PDF's {count} pages");
+    let mut pages = Vec::new();
+    let mut bytes = 0;
+    for page in start..=count.min(start + limit - 1) {
+        // Yield the renderer between pages so a long request never monopolizes it.
+        let key = id.clone();
+        let text = lib.pdf.run(move |w| {
+            let words = w.page(&key, page as u32)?.to_text_page(TextPageFlags::empty())
+                .map_err(to_err)?.words();
+            let mut text = String::new();
+            let mut previous = None;
+            for word in words {
+                if let Some((block, line)) = previous {
+                    text.push_str(if block != word.block { "\n\n" }
+                        else if line != word.line { "\n" } else { " " });
+                }
+                text.push_str(&word.text);
+                previous = Some((word.block, word.line));
+            }
+            Ok(text)
+        })?;
+        if !pages.is_empty() && bytes + text.len() > 48_000 {
+            break;
+        }
+        bytes += text.len();
+        pages.push(json!({"page":page,"text":text}));
+    }
+    let next = start + pages.len() as u64;
+    Ok(json!({"ref_id":reference["id"],"attachment_id":attachment["id"],"page_count":count,
+        "pages":pages,"next_page":(next <= count).then_some(next)}))
+}
+
 fn page_arg(a: &Value) -> Result<u32> {
     a["page"]
         .as_u64()

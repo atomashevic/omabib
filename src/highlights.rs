@@ -139,7 +139,15 @@ pub fn create_in(
         "INSERT INTO highlights(id,ref_id,attachment_id,source_sha256,page,rects,quote,color,comment) VALUES(?,?,?,?,?,?,?,?,'')",
         params![hid, ref_id, attachment_id, sha, page, rects, quote, color],
     )?;
-    row(&c, &hid)?.context("Highlight was not stored")
+    let stored = row(&c, &hid)?.context("Highlight was not stored")?;
+    drop(c);
+    notify(lib, &stored);
+    Ok(stored)
+}
+
+fn notify(lib: &Library, mark: &Value) {
+    lib.chats.publish(&json!({"v":1,"event":"highlights",
+        "ref_id":mark["ref_id"],"attachment_id":mark["attachment_id"]}).to_string());
 }
 
 /// Changes the color, the comment, or both. Geometry stays as it was.
@@ -172,15 +180,18 @@ pub fn update(
         (None, None) => 0,
     };
     ensure!(n == 1, "Highlight not found");
-    row(&c, id)?.context("Highlight not found")
+    let stored = row(&c, id)?.context("Highlight not found")?;
+    drop(c);
+    notify(lib, &stored);
+    Ok(stored)
 }
 
 pub fn delete(lib: &Library, id: &str) -> Result<()> {
     let c = lib.writer.lock().unwrap();
-    ensure!(
-        c.execute("DELETE FROM highlights WHERE id=?", [id])? == 1,
-        "Highlight not found"
-    );
+    let stored = row(&c, id)?.context("Highlight not found")?;
+    c.execute("DELETE FROM highlights WHERE id=?", [id])?;
+    drop(c);
+    notify(lib, &stored);
     Ok(())
 }
 

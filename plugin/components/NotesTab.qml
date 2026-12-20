@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "ChatText.js" as ChatText
 import "Format.js" as Format
 import "Markdown.js" as Markdown
 
@@ -124,8 +125,8 @@ ScrollPane {
                     Layout.fillWidth: true
                     visible: card.blocks.length > 0
                     theme: root.theme
-                    text: visible ? Markdown.toHtml(card.blocks, root.style, root.app.mathCache) : ""
-                    onOpenLink: url => root.app.openExternal(url)
+                    text: visible ? ChatText.linkPages(Markdown.toHtml(card.blocks, root.style, root.app.mathCache), root.style.link) : ""
+                    onOpenLink: url => root.app.openChatLink(url)
                 }
 
                 // Labels, page and scope, then when; edit and delete at the end.
@@ -142,9 +143,13 @@ ScrollPane {
                         }
                         Chip {
                             theme: root.theme
+                            objectName: "noteEvidence"
+                            readonly property int page: ChatText.firstPage(card.modelData.evidence)
+                            clickable: page > 0
+                            onClicked: root.app.openChatLink("omabib-page:" + page)
                             visible: !!card.modelData.evidence
                             bordered: false
-                            textColor: root.theme.muted
+                            textColor: clickable ? root.theme.accentText : root.theme.muted
                             text: Format.evidenceLabel(card.modelData.evidence)
                             tooltip: card.modelData.evidence || ""
                         }

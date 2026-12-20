@@ -473,7 +473,7 @@ impl Sync {
             f.dedup();
             f
         };
-        let (sent, outcome) = {
+        let (sent, outcome, ann_applied) = {
             let mut c = lib.writer.lock().unwrap();
             let tx = c.transaction()?;
             set(&tx, "record", "0")?;
@@ -531,8 +531,13 @@ impl Sync {
             set(&tx, "hlc", &clock.to_string())?;
             set(&tx, "record", "1")?;
             tx.commit()?;
-            (local.len(), outcome)
+            (local.len(), outcome, ann_applied)
         };
+        // Annotation-only batches have no main-library event. A deletion may
+        // no longer have a reference or attachment to target after commit.
+        if ann_applied > 0 {
+            lib.chats.publish(r#"{"v":1,"event":"highlights","reload":true}"#);
+        }
         if !outcome.chats.is_empty() {
             lib.chats.forget(&outcome.chats);
         }
